@@ -22,10 +22,12 @@
 //! [spec2]: https://tc39.es/ecma262/#prod-AssignmentPattern
 //! [destr]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Destructuring_assignment
 
+use crate::nested::drop_nested;
 use crate::{
     Expression, Span, Spanned,
     expression::{Identifier, access::PropertyAccess},
     property::PropertyName,
+    stack::grow,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
 use boa_interner::{Interner, ToInternedString};
@@ -80,20 +82,20 @@ impl VisitWith for Pattern {
     where
         V: Visitor<'a>,
     {
-        match self {
+        grow(|| match self {
             Self::Object(op) => visitor.visit_object_pattern(op),
             Self::Array(ap) => visitor.visit_array_pattern(ap),
-        }
+        })
     }
 
     fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {
-        match self {
+        grow(|| match self {
             Self::Object(op) => visitor.visit_object_pattern_mut(op),
             Self::Array(ap) => visitor.visit_array_pattern_mut(ap),
-        }
+        })
     }
 }
 
@@ -113,6 +115,8 @@ pub struct ObjectPattern {
     elements: Box<[ObjectPatternElement]>,
     span: Span,
 }
+
+drop_nested!(ObjectPattern, elements);
 
 impl ToInternedString for ObjectPattern {
     fn to_interned_string(&self, interner: &Interner) -> String {
@@ -206,6 +210,8 @@ pub struct ArrayPattern {
     bindings: Box<[ArrayPatternElement]>,
     span: Span,
 }
+
+drop_nested!(ArrayPattern, bindings);
 
 impl ToInternedString for ArrayPattern {
     fn to_interned_string(&self, interner: &Interner) -> String {

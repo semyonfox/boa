@@ -1,6 +1,7 @@
 //! Statement list node.
 
 use super::Declaration;
+use crate::nested::drop_nested;
 use crate::{
     LinearPosition,
     statement::Statement,
@@ -102,6 +103,8 @@ pub struct StatementList {
     linear_pos_end: LinearPosition,
     strict: bool,
 }
+
+drop_nested!(StatementList, statements);
 
 impl PartialEq for StatementList {
     fn eq(&self, other: &Self) -> bool {

@@ -14,7 +14,8 @@
 
 mod op;
 
-use core::ops::ControlFlow;
+use crate::nested::drop_nested;
+use core::{mem, ops::ControlFlow};
 pub use op::*;
 
 use boa_interner::{Interner, Sym, ToInternedString};
@@ -36,7 +37,10 @@ pub struct Assign {
     op: AssignOp,
     lhs: Box<AssignTarget>,
     rhs: Box<Expression>,
+    span: Span,
 }
+
+drop_nested!(Assign, rhs);
 
 impl Assign {
     /// Creates an `Assign` AST Expression.
@@ -44,6 +48,7 @@ impl Assign {
     #[must_use]
     pub fn new(op: AssignOp, lhs: AssignTarget, rhs: Expression) -> Self {
         Self {
+            span: Span::between(lhs.span(), rhs.span()),
             op,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
@@ -73,15 +78,16 @@ impl Assign {
 
     /// Consumes the assignment, returning its left and right hand sides.
     #[must_use]
-    pub fn into_parts(self) -> (AssignTarget, Expression) {
-        (*self.lhs, *self.rhs)
+    pub fn into_parts(mut self) -> (AssignTarget, Expression) {
+        let placeholder = Identifier::new(Sym::EMPTY_STRING, self.span).into();
+        (mem::replace(&mut *self.lhs, placeholder), self.rhs.take())
     }
 }
 
 impl Spanned for Assign {
     #[inline]
     fn span(&self) -> Span {
-        Span::new(self.lhs.span().start(), self.rhs.span().end())
+        self.span
     }
 }
 
@@ -162,6 +168,10 @@ impl AssignTarget {
     /// The `AssignmentTargetType` of the expression must be `simple`.
     #[must_use]
     pub fn from_expression_simple(expression: Expression, strict: bool) -> Option<Self> {
+        let mut expression = expression;
+        while let Expression::Parenthesized(p) = expression {
+            expression = p.into_expression();
+        }
         match expression {
             Expression::Identifier(id)
                 if strict && (id.sym() == Sym::EVAL || id.sym() == Sym::ARGUMENTS) =>
@@ -170,9 +180,6 @@ impl AssignTarget {
             }
             Expression::Identifier(id) => Some(Self::Identifier(id)),
             Expression::PropertyAccess(access) => Some(Self::Access(access)),
-            Expression::Parenthesized(p) => {
-                Self::from_expression_simple(p.into_expression(), strict)
-            }
             _ => None,
         }
     }

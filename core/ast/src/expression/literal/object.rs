@@ -1,5 +1,6 @@
 //! Object Expression.
 
+use crate::nested::drop_nested;
 use crate::{
     LinearPosition, LinearSpan, LinearSpanIgnoreEq, Span, Spanned, block_to_string,
     expression::{
@@ -12,10 +13,11 @@ use crate::{
     pattern::{ObjectPattern, ObjectPatternElement},
     property::{MethodDefinitionKind, PropertyName},
     scope::FunctionScopes,
+    stack::grow,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
 use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
-use core::{fmt::Write as _, ops::ControlFlow};
+use core::{fmt::Write as _, mem, ops::ControlFlow};
 
 /// Objects in ECMAScript may be defined as an unordered collection of related data, of
 /// primitive or reference types, in the form of “key: value” pairs.
@@ -44,6 +46,8 @@ pub struct ObjectLiteral {
     span: Span,
 }
 
+drop_nested!(ObjectLiteral, properties);
+
 impl ObjectLiteral {
     /// Create a new [`ObjectLiteral`].
     #[inline]
@@ -67,9 +71,9 @@ impl ObjectLiteral {
 
     /// Converts the object literal into an [`ObjectPattern`].
     #[must_use]
-    pub fn into_pattern(self, strict: bool) -> Option<ObjectPattern> {
+    pub fn into_pattern(mut self, strict: bool) -> Option<ObjectPattern> {
         let mut bindings = Vec::with_capacity(self.properties.len());
-        let mut properties = self.properties.into_iter();
+        let mut properties = mem::take(&mut self.properties).into_iter();
         while let Some(property) = properties.next() {
             match property {
                 PropertyDefinition::IdentifierReference(ident) if strict && ident == Sym::EVAL => {
@@ -113,14 +117,14 @@ impl ObjectLiteral {
                     (PropertyName::Literal(name), Expression::ObjectLiteral(object)) => {
                         bindings.push(ObjectPatternElement::Pattern {
                             name: PropertyName::Literal(name),
-                            pattern: object.into_pattern(strict)?.into(),
+                            pattern: grow(|| object.into_pattern(strict))?.into(),
                             default_init: None,
                         });
                     }
                     (PropertyName::Literal(name), Expression::ArrayLiteral(array)) => {
                         bindings.push(ObjectPatternElement::Pattern {
                             name: PropertyName::Literal(name),
-                            pattern: array.into_pattern(strict)?.into(),
+                            pattern: grow(|| array.into_pattern(strict))?.into(),
                             default_init: None,
                         });
                     }

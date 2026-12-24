@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     declaration::{Binding, Variable},
     expression::Expression,
@@ -19,6 +20,8 @@ pub struct FormalParameterList {
     flags: FormalParameterListFlags,
     length: u32,
 }
+
+drop_nested!(FormalParameterList, parameters);
 
 impl FormalParameterList {
     /// Creates a new empty formal parameter list.

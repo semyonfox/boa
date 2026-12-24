@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     expression::Expression,
@@ -27,7 +28,10 @@ pub struct Conditional {
     condition: Box<Expression>,
     if_true: Box<Expression>,
     if_false: Box<Expression>,
+    span: Span,
 }
+
+drop_nested!(Conditional, condition, if_true, if_false);
 
 impl Conditional {
     /// Gets the condition of the `Conditional` expression.
@@ -56,6 +60,7 @@ impl Conditional {
     #[must_use]
     pub fn new(condition: Expression, if_true: Expression, if_false: Expression) -> Self {
         Self {
+            span: Span::between(condition.span(), if_false.span()),
             condition: Box::new(condition),
             if_true: Box::new(if_true),
             if_false: Box::new(if_false),
@@ -66,7 +71,7 @@ impl Conditional {
 impl Spanned for Conditional {
     #[inline]
     fn span(&self) -> Span {
-        Span::new(self.condition.span().start(), self.if_false.span().end())
+        self.span
     }
 }
 

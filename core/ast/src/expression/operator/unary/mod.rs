@@ -11,6 +11,7 @@
 //! [not]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Bitwise_NOT
 mod op;
 
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     expression::Expression,
@@ -37,6 +38,8 @@ pub struct Unary {
     target: Box<Expression>,
     span: Span,
 }
+
+drop_nested!(Unary, target);
 
 impl Unary {
     /// Creates a new `UnaryOp` AST Expression.

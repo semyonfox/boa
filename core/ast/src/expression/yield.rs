@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use boa_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
@@ -24,6 +25,8 @@ pub struct Yield {
     delegate: bool,
     span: Span,
 }
+
+drop_nested!(Yield, target);
 
 impl Yield {
     /// Creates a [`Yield`] AST Expression.

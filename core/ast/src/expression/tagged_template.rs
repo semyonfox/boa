@@ -1,4 +1,5 @@
 use super::Expression;
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     visitor::{VisitWith, Visitor, VisitorMut},
@@ -17,13 +18,15 @@ use core::{fmt::Write as _, ops::ControlFlow};
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaggedTemplate {
-    tag: Box<Expression>,
+    pub(crate) tag: Box<Expression>,
     raws: Box<[Sym]>,
     cookeds: Box<[Option<Sym>]>,
     exprs: Box<[Expression]>,
     identifier: u64,
     span: Span,
 }
+
+drop_nested!(TaggedTemplate, tag, exprs);
 
 impl TaggedTemplate {
     /// Creates a new tagged template with a tag, the list of raw strings, the cooked strings and

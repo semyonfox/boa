@@ -87,6 +87,7 @@ serde_json = "1.0.157"
 serde = "1.0.229"
 static_assertions = "1.1.0"
 textwrap = "0.16.4"
+stacker = "0.1.25"
 thin-vec = "0.2.21"
 time = { version = "0.3.55", default-features = false, features = [
     "local-offset",

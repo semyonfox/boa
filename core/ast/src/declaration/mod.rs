@@ -19,6 +19,7 @@ use super::function::{
 };
 use crate::{
     function::ClassDeclaration,
+    stack::grow,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
 use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
@@ -80,21 +81,21 @@ impl VisitWith for Declaration {
     where
         V: Visitor<'a>,
     {
-        match self {
+        grow(|| match self {
             Self::FunctionDeclaration(f) => visitor.visit_function_declaration(f),
             Self::GeneratorDeclaration(g) => visitor.visit_generator_declaration(g),
             Self::AsyncFunctionDeclaration(af) => visitor.visit_async_function_declaration(af),
             Self::AsyncGeneratorDeclaration(ag) => visitor.visit_async_generator_declaration(ag),
             Self::ClassDeclaration(c) => visitor.visit_class_declaration(c),
             Self::Lexical(ld) => visitor.visit_lexical_declaration(ld),
-        }
+        })
     }
 
     fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {
-        match self {
+        grow(|| match self {
             Self::FunctionDeclaration(f) => visitor.visit_function_declaration_mut(f),
             Self::GeneratorDeclaration(g) => visitor.visit_generator_declaration_mut(g),
             Self::AsyncFunctionDeclaration(af) => visitor.visit_async_function_declaration_mut(af),
@@ -103,7 +104,7 @@ impl VisitWith for Declaration {
             }
             Self::ClassDeclaration(c) => visitor.visit_class_declaration_mut(c),
             Self::Lexical(ld) => visitor.visit_lexical_declaration_mut(ld),
-        }
+        })
     }
 }
 

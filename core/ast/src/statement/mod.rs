@@ -31,6 +31,7 @@ pub use self::{
 };
 use core::ops::ControlFlow;
 
+use crate::stack::{grow, is_low};
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use boa_interner::{Interner, ToIndentedString, ToInternedString};
 
@@ -154,7 +155,7 @@ impl Statement {
 
     /// Abstract operation [`IsLabelledFunction`][spec].
     ///
-    /// This recursively checks if this `Statement` is a labelled function, since adding
+    /// This checks if this `Statement` is a labelled function, since adding
     /// several labels in a function should not change the return value of the abstract operation:
     ///
     /// ```Javascript
@@ -167,13 +168,14 @@ impl Statement {
     #[inline]
     #[must_use]
     pub fn is_labelled_function(&self) -> bool {
-        match self {
-            Self::Labelled(stmt) => match stmt.item() {
-                LabelledItem::FunctionDeclaration(_) => true,
-                LabelledItem::Statement(stmt) => stmt.is_labelled_function(),
-            },
-            _ => false,
+        let mut statement = self;
+        while let Self::Labelled(labelled) = statement {
+            match labelled.item() {
+                LabelledItem::FunctionDeclaration(_) => return true,
+                LabelledItem::Statement(item) => statement = item,
+            }
         }
+        false
     }
 }
 
@@ -206,13 +208,18 @@ impl VisitWith for Statement {
         V: Visitor<'a>,
     {
         match self {
-            Self::Block(b) => visitor.visit_block(b),
             Self::Var(v) => visitor.visit_var_declaration(v),
             Self::Empty | Self::Debugger => {
                 // do nothing; there is nothing to visit here
                 ControlFlow::Continue(())
             }
             Self::Expression(e) => visitor.visit_expression(e),
+            Self::Continue(c) => visitor.visit_continue(c),
+            Self::Break(b) => visitor.visit_break(b),
+            Self::Return(r) => visitor.visit_return(r),
+            Self::Throw(th) => visitor.visit_throw(th),
+            _ if is_low() => grow(|| self.visit_with(visitor)),
+            Self::Block(b) => visitor.visit_block(b),
             Self::If(i) => visitor.visit_if(i),
             Self::DoWhileLoop(dw) => visitor.visit_do_while_loop(dw),
             Self::WhileLoop(w) => visitor.visit_while_loop(w),
@@ -220,11 +227,7 @@ impl VisitWith for Statement {
             Self::ForInLoop(fi) => visitor.visit_for_in_loop(fi),
             Self::ForOfLoop(fo) => visitor.visit_for_of_loop(fo),
             Self::Switch(s) => visitor.visit_switch(s),
-            Self::Continue(c) => visitor.visit_continue(c),
-            Self::Break(b) => visitor.visit_break(b),
-            Self::Return(r) => visitor.visit_return(r),
             Self::Labelled(l) => visitor.visit_labelled(l),
-            Self::Throw(th) => visitor.visit_throw(th),
             Self::Try(tr) => visitor.visit_try(tr),
             Self::With(with) => visitor.visit_with(with),
         }
@@ -235,13 +238,18 @@ impl VisitWith for Statement {
         V: VisitorMut<'a>,
     {
         match self {
-            Self::Block(b) => visitor.visit_block_mut(b),
             Self::Var(v) => visitor.visit_var_declaration_mut(v),
             Self::Empty | Self::Debugger => {
                 // do nothing; there is nothing to visit here
                 ControlFlow::Continue(())
             }
             Self::Expression(e) => visitor.visit_expression_mut(e),
+            Self::Continue(c) => visitor.visit_continue_mut(c),
+            Self::Break(b) => visitor.visit_break_mut(b),
+            Self::Return(r) => visitor.visit_return_mut(r),
+            Self::Throw(th) => visitor.visit_throw_mut(th),
+            _ if is_low() => grow(|| self.visit_with_mut(visitor)),
+            Self::Block(b) => visitor.visit_block_mut(b),
             Self::If(i) => visitor.visit_if_mut(i),
             Self::DoWhileLoop(dw) => visitor.visit_do_while_loop_mut(dw),
             Self::WhileLoop(w) => visitor.visit_while_loop_mut(w),
@@ -249,11 +257,7 @@ impl VisitWith for Statement {
             Self::ForInLoop(fi) => visitor.visit_for_in_loop_mut(fi),
             Self::ForOfLoop(fo) => visitor.visit_for_of_loop_mut(fo),
             Self::Switch(s) => visitor.visit_switch_mut(s),
-            Self::Continue(c) => visitor.visit_continue_mut(c),
-            Self::Break(b) => visitor.visit_break_mut(b),
-            Self::Return(r) => visitor.visit_return_mut(r),
             Self::Labelled(l) => visitor.visit_labelled_mut(l),
-            Self::Throw(th) => visitor.visit_throw_mut(th),
             Self::Try(tr) => visitor.visit_try_mut(tr),
             Self::With(with) => visitor.visit_with_mut(with),
         }

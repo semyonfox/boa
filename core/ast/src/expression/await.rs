@@ -1,5 +1,6 @@
 //! Await expression Expression.
 
+use crate::nested::drop_nested;
 use core::ops::ControlFlow;
 
 use super::Expression;
@@ -25,6 +26,8 @@ pub struct Await {
     target: Box<Expression>,
     span: Span,
 }
+
+drop_nested!(Await, target);
 
 impl Await {
     /// Create a new [`Await`] node.

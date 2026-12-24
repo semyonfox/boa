@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     expression::Expression,
     statement::Statement,
@@ -24,6 +25,8 @@ pub struct WhileLoop {
     condition: Expression,
     body: Box<Statement>,
 }
+
+drop_nested!(WhileLoop, body);
 
 impl WhileLoop {
     /// Creates a `WhileLoop` AST node.

@@ -42,6 +42,7 @@ mod r#yield;
 
 use crate::{
     Span,
+    stack::{grow, is_low},
     visitor::{VisitWith, Visitor, VisitorMut},
 };
 pub use r#await::Await;
@@ -234,7 +235,7 @@ impl Expression {
     #[must_use]
     #[inline]
     pub const fn is_anonymous_function_definition(&self) -> bool {
-        match self {
+        match self.flatten() {
             Self::ArrowFunction(f) => f.name().is_none(),
             Self::AsyncArrowFunction(f) => f.name().is_none(),
             Self::FunctionExpression(f) => f.name().is_none(),
@@ -242,7 +243,6 @@ impl Expression {
             Self::AsyncGeneratorExpression(f) => f.name().is_none(),
             Self::AsyncFunctionExpression(f) => f.name().is_none(),
             Self::ClassExpression(f) => f.name().is_none(),
-            Self::Parenthesized(p) => p.expression().is_anonymous_function_definition(),
             _ => false,
         }
     }
@@ -252,7 +252,11 @@ impl Expression {
     /// This is used to set the name of a function expression when it is assigned to a variable.
     /// If the function already has a name, this does nothing.
     pub fn set_anonymous_function_definition_name(&mut self, name: &Identifier) {
-        match self {
+        let mut expression = self;
+        while let Self::Parenthesized(p) = expression {
+            expression = &mut p.expression;
+        }
+        match expression {
             Self::ArrowFunction(f) if f.name().is_none() => f.name = Some(*name),
             Self::AsyncArrowFunction(f) if f.name().is_none() => f.name = Some(*name),
             Self::FunctionExpression(f) if f.name().is_none() => f.name = Some(*name),
@@ -260,7 +264,6 @@ impl Expression {
             Self::AsyncGeneratorExpression(f) if f.name().is_none() => f.name = Some(*name),
             Self::AsyncFunctionExpression(f) if f.name().is_none() => f.name = Some(*name),
             Self::ClassExpression(f) if f.name().is_none() => f.name = Some(*name),
-            Self::Parenthesized(p) => p.expression.set_anonymous_function_definition_name(name),
             _ => {}
         }
     }
@@ -342,6 +345,9 @@ impl VisitWith for Expression {
             Self::Identifier(id) => visitor.visit_identifier(id),
             Self::Literal(lit) => visitor.visit_literal(lit),
             Self::RegExpLiteral(regexp) => visitor.visit_reg_exp_literal(regexp),
+            Self::NewTarget(new_target) => visitor.visit_new_target(new_target),
+            Self::ImportMeta(import_meta) => visitor.visit_import_meta(import_meta),
+            _ if is_low() => grow(|| self.visit_with(visitor)),
             Self::ArrayLiteral(arlit) => visitor.visit_array_literal(arlit),
             Self::ObjectLiteral(olit) => visitor.visit_object_literal(olit),
             Self::Spread(sp) => visitor.visit_spread(sp),
@@ -369,8 +375,6 @@ impl VisitWith for Expression {
             Self::Await(a) => visitor.visit_await(a),
             Self::Yield(y) => visitor.visit_yield(y),
             Self::Parenthesized(e) => visitor.visit_parenthesized(e),
-            Self::NewTarget(new_target) => visitor.visit_new_target(new_target),
-            Self::ImportMeta(import_meta) => visitor.visit_import_meta(import_meta),
         }
     }
 
@@ -383,6 +387,9 @@ impl VisitWith for Expression {
             Self::Identifier(id) => visitor.visit_identifier_mut(id),
             Self::Literal(lit) => visitor.visit_literal_mut(lit),
             Self::RegExpLiteral(regexp) => visitor.visit_reg_exp_literal_mut(regexp),
+            Self::NewTarget(new_target) => visitor.visit_new_target_mut(new_target),
+            Self::ImportMeta(import_meta) => visitor.visit_import_meta_mut(import_meta),
+            _ if is_low() => grow(|| self.visit_with_mut(visitor)),
             Self::ArrayLiteral(arlit) => visitor.visit_array_literal_mut(arlit),
             Self::ObjectLiteral(olit) => visitor.visit_object_literal_mut(olit),
             Self::Spread(sp) => visitor.visit_spread_mut(sp),
@@ -410,8 +417,6 @@ impl VisitWith for Expression {
             Self::Await(a) => visitor.visit_await_mut(a),
             Self::Yield(y) => visitor.visit_yield_mut(y),
             Self::Parenthesized(e) => visitor.visit_parenthesized_mut(e),
-            Self::NewTarget(new_target) => visitor.visit_new_target_mut(new_target),
-            Self::ImportMeta(import_meta) => visitor.visit_import_meta_mut(import_meta),
         }
     }
 }

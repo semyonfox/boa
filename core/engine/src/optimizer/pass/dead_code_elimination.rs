@@ -5,7 +5,7 @@ use boa_ast::{
     statement::{If, Statement},
     visitor::{VisitWith, Visitor},
 };
-use core::ops::ControlFlow;
+use core::{mem, ops::ControlFlow};
 
 #[derive(Debug, Default)]
 struct ContainsHoistedDeclarationsVisitor {
@@ -75,7 +75,7 @@ impl DeadCodeElimination {
         visitor.found
     }
 
-    pub(crate) fn try_eliminate_if(if_stmt: &If) -> PassAction<Statement> {
+    pub(crate) fn try_eliminate_if(if_stmt: &mut If) -> PassAction<Statement> {
         let Some(cond_value) = Self::as_literal_bool(if_stmt.cond()) else {
             return PassAction::Keep;
         };
@@ -86,13 +86,13 @@ impl DeadCodeElimination {
             {
                 return PassAction::Keep;
             }
-            PassAction::Replace(if_stmt.body().clone())
+            PassAction::Replace(mem::replace(if_stmt.body_mut(), Statement::Empty))
         } else {
             if Self::contains_hoisted_declarations(if_stmt.body()) {
                 return PassAction::Keep;
             }
-            match if_stmt.else_node() {
-                Some(alt) => PassAction::Replace(alt.clone()),
+            match if_stmt.else_node_mut() {
+                Some(alt) => PassAction::Replace(mem::replace(alt, Statement::Empty)),
                 None => PassAction::Replace(Statement::Empty),
             }
         }

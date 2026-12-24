@@ -223,6 +223,16 @@ pub(crate) struct Inner {
     context: Rc<ScopeContext>,
 }
 
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // a loop, as evals and functions can nest scopes without a limit
+        let mut outer = self.outer.take();
+        while let Some(mut scope) = outer {
+            outer = Rc::get_mut(&mut scope.inner).and_then(|inner| inner.outer.take());
+        }
+    }
+}
+
 impl Scope {
     /// Creates a new global scope.
     #[must_use]

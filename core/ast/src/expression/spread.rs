@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use boa_interner::{Interner, ToInternedString};
 use core::ops::ControlFlow;
 
@@ -32,6 +33,8 @@ pub struct Spread {
     span: Span,
 }
 
+drop_nested!(Spread, target);
+
 impl Spread {
     /// Creates a [`Spread`] AST Expression.
     #[inline]
@@ -52,8 +55,8 @@ impl Spread {
 
     /// Consumes the spread, returning its target.
     #[must_use]
-    pub fn into_target(self) -> Expression {
-        *self.target
+    pub fn into_target(mut self) -> Expression {
+        self.target.take()
     }
 }
 

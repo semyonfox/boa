@@ -16,6 +16,7 @@
 
 use crate::expression::Expression;
 use crate::function::PrivateName;
+use crate::nested::drop_nested;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use crate::{Span, Spanned};
 use boa_interner::{Interner, ToInternedString};
@@ -155,9 +156,12 @@ impl VisitWith for PropertyAccess {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimplePropertyAccess {
-    target: Box<Expression>,
+    pub(crate) target: Box<Expression>,
     field: PropertyAccessField,
+    span: Span,
 }
+
+drop_nested!(SimplePropertyAccess, target, field);
 
 impl SimplePropertyAccess {
     /// Gets the target object of the property access.
@@ -179,9 +183,11 @@ impl SimplePropertyAccess {
     where
         F: Into<PropertyAccessField>,
     {
+        let field = field.into();
         Self {
+            span: Span::between(target.span(), field.span()),
             target: target.into(),
-            field: field.into(),
+            field,
         }
     }
 }
@@ -189,7 +195,7 @@ impl SimplePropertyAccess {
 impl Spanned for SimplePropertyAccess {
     #[inline]
     fn span(&self) -> Span {
-        Span::new(self.target.span().start(), self.field.span().end())
+        self.span
     }
 }
 
@@ -247,10 +253,12 @@ impl VisitWith for SimplePropertyAccess {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrivatePropertyAccess {
-    target: Box<Expression>,
+    pub(crate) target: Box<Expression>,
     field: PrivateName,
     span: Span,
 }
+
+drop_nested!(PrivatePropertyAccess, target);
 
 impl PrivatePropertyAccess {
     /// Creates a `GetPrivateField` AST Expression.
@@ -336,6 +344,8 @@ pub struct SuperPropertyAccess {
     field: PropertyAccessField,
     span: Span,
 }
+
+drop_nested!(SuperPropertyAccess, field);
 
 impl SuperPropertyAccess {
     /// Creates a new property access field node.

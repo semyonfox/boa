@@ -198,6 +198,12 @@ impl VariableList {
     }
 }
 
+impl From<VariableList> for Box<[Variable]> {
+    fn from(value: VariableList) -> Self {
+        value.list
+    }
+}
+
 impl AsRef<[Variable]> for VariableList {
     fn as_ref(&self) -> &[Variable] {
         &self.list
@@ -313,6 +319,12 @@ impl Variable {
     #[must_use]
     pub const fn binding(&self) -> &Binding {
         &self.binding
+    }
+
+    /// Takes the variable declaration binding.
+    #[must_use]
+    pub fn into_binding(self) -> Binding {
+        self.binding
     }
 
     /// Gets the initialization expression for the variable declaration, if any.

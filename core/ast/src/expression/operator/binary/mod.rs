@@ -16,6 +16,7 @@
 
 mod op;
 
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     expression::Expression,
@@ -37,7 +38,10 @@ pub struct Binary {
     op: BinaryOp,
     lhs: Box<Expression>,
     rhs: Box<Expression>,
+    span: Span,
 }
+
+drop_nested!(Binary, lhs, rhs);
 
 impl Binary {
     /// Creates a `BinOp` AST Expression.
@@ -45,6 +49,7 @@ impl Binary {
     #[must_use]
     pub fn new(op: BinaryOp, lhs: Expression, rhs: Expression) -> Self {
         Self {
+            span: Span::between(lhs.span(), rhs.span()),
             op,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
@@ -74,8 +79,8 @@ impl Binary {
 
     /// Consumes the operation, returning its left and right hand sides.
     #[must_use]
-    pub fn into_operands(self) -> (Expression, Expression) {
-        (*self.lhs, *self.rhs)
+    pub fn into_operands(mut self) -> (Expression, Expression) {
+        (self.lhs.take(), self.rhs.take())
     }
 
     /// Gets the left hand side of the binary operation.
@@ -96,7 +101,7 @@ impl Binary {
 impl Spanned for Binary {
     #[inline]
     fn span(&self) -> Span {
-        Span::new(self.lhs.span().start(), self.rhs.span().end())
+        self.span
     }
 }
 
@@ -148,7 +153,10 @@ impl VisitWith for Binary {
 pub struct BinaryInPrivate {
     lhs: PrivateName,
     rhs: Box<Expression>,
+    span: Span,
 }
+
+drop_nested!(BinaryInPrivate, rhs);
 
 impl BinaryInPrivate {
     /// Creates a `BinaryInPrivate` AST Expression.
@@ -156,6 +164,7 @@ impl BinaryInPrivate {
     #[must_use]
     pub fn new(lhs: PrivateName, rhs: Expression) -> Self {
         Self {
+            span: Span::between(lhs.span(), rhs.span()),
             lhs,
             rhs: Box::new(rhs),
         }
@@ -179,7 +188,7 @@ impl BinaryInPrivate {
 impl Spanned for BinaryInPrivate {
     #[inline]
     fn span(&self) -> Span {
-        Span::new(self.lhs.span().start(), self.rhs.span().end())
+        self.span
     }
 }
 

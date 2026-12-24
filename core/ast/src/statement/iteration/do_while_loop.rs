@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     expression::Expression,
     statement::Statement,
@@ -25,6 +26,8 @@ pub struct DoWhileLoop {
     body: Box<Statement>,
     condition: Expression,
 }
+
+drop_nested!(DoWhileLoop, body);
 
 impl DoWhileLoop {
     /// Gets the body of the do-while loop.

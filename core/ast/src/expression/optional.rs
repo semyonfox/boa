@@ -1,4 +1,5 @@
 use super::{Expression, access::PropertyAccessField};
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     function::PrivateName,
@@ -197,6 +198,8 @@ pub struct Optional {
     chain: Box<[OptionalOperation]>,
     span: Span,
 }
+
+drop_nested!(Optional, target, chain);
 
 impl Optional {
     /// Creates a new `Optional` expression.

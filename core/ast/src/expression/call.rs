@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use crate::{Span, Spanned, join_nodes};
 use boa_interner::{Interner, ToInternedString};
@@ -23,10 +24,12 @@ use super::Expression;
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
-    function: Box<Expression>,
+    pub(crate) function: Box<Expression>,
     args: Box<[Expression]>,
     span: Span,
 }
+
+drop_nested!(Call, function, args);
 
 impl Call {
     /// Creates a new `Call` AST Expression.
@@ -119,6 +122,8 @@ pub struct SuperCall {
     args: Box<[Expression]>,
     span: Span,
 }
+
+drop_nested!(SuperCall, args);
 
 impl SuperCall {
     /// Creates a new `SuperCall` AST node.
@@ -227,6 +232,8 @@ pub struct ImportCall {
     phase: ImportPhase,
     span: Span,
 }
+
+drop_nested!(ImportCall, specifier, options);
 
 impl ImportCall {
     /// Creates a new `ImportCall` AST node.

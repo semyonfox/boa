@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     expression::Expression,
     scope::Scope,
@@ -25,6 +26,8 @@ pub struct With {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) scope: Scope,
 }
+
+drop_nested!(With, statement);
 
 impl With {
     /// Creates a `With` AST node.

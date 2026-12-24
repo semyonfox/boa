@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::operations::{ContainsSymbol, contains};
 use crate::scope::Scope;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
@@ -148,6 +149,8 @@ pub(crate) struct InnerForLoop {
     pub(crate) contains_direct_eval: bool,
 }
 
+drop_nested!(InnerForLoop, body);
+
 impl InnerForLoop {
     /// Creates a new inner for loop.
     #[inline]
@@ -245,6 +248,13 @@ impl ForLoopInitializerLexical {
     #[must_use]
     pub const fn declaration(&self) -> &LexicalDeclaration {
         &self.declaration
+    }
+
+    /// Takes the declaration of the lexical initializer.
+    #[inline]
+    #[must_use]
+    pub fn into_declaration(self) -> LexicalDeclaration {
+        self.declaration
     }
 
     /// Returns the scope of the lexical initializer.

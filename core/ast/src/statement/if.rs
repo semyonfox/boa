@@ -1,5 +1,6 @@
 //! If statement
 
+use crate::nested::drop_nested;
 use crate::{
     expression::Expression,
     statement::Statement,
@@ -33,6 +34,8 @@ pub struct If {
     else_node: Option<Box<Statement>>,
 }
 
+drop_nested!(If, body, else_node);
+
 impl If {
     /// Gets the condition of the if statement.
     #[inline]
@@ -48,10 +51,23 @@ impl If {
         &self.body
     }
 
+    /// Gets the body to execute if the condition is true, to change it.
+    #[inline]
+    #[must_use]
+    pub const fn body_mut(&mut self) -> &mut Statement {
+        &mut self.body
+    }
+
     /// Gets the `else` node, if it has one.
     #[inline]
     pub fn else_node(&self) -> Option<&Statement> {
         self.else_node.as_ref().map(Box::as_ref)
+    }
+
+    /// Gets the `else` node, if it has one, to change it.
+    #[inline]
+    pub fn else_node_mut(&mut self) -> Option<&mut Statement> {
+        self.else_node.as_deref_mut()
     }
 
     /// Creates an `If` AST node.

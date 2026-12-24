@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::{
     Statement,
     function::FunctionDeclaration,
@@ -89,6 +90,8 @@ pub struct Labelled {
     item: Box<LabelledItem>,
     label: Sym,
 }
+
+drop_nested!(Labelled, item);
 
 impl Labelled {
     /// Creates a new `Labelled` statement.

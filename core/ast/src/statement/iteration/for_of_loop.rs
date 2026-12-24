@@ -1,3 +1,4 @@
+use crate::nested::drop_nested;
 use crate::operations::{ContainsSymbol, contains};
 use crate::scope::Scope;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
@@ -37,6 +38,8 @@ pub struct ForOfLoop {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) scope: Option<Scope>,
 }
+
+drop_nested!(ForOfLoop, body);
 
 impl ForOfLoop {
     /// Creates a new "for of" loop AST node.

@@ -2,11 +2,13 @@
 
 use crate::expression::Expression;
 use crate::expression::operator::assign::{AssignOp, AssignTarget};
+use crate::nested::drop_nested;
 use crate::pattern::{ArrayPattern, ArrayPatternElement};
+use crate::stack::grow;
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use crate::{Span, Spanned};
 use boa_interner::{Interner, Sym, ToInternedString};
-use core::ops::ControlFlow;
+use core::{mem, ops::ControlFlow};
 
 /// An array is an ordered collection of data (either primitive or object depending upon the
 /// language).
@@ -33,6 +35,8 @@ pub struct ArrayLiteral {
     span: Span,
 }
 
+drop_nested!(ArrayLiteral, arr);
+
 impl ArrayLiteral {
     /// Creates a new array literal.
     pub fn new<A>(array: A, has_trailing_comma_spread: bool, span: Span) -> Self
@@ -55,13 +59,13 @@ impl ArrayLiteral {
 
     /// Converts this `ArrayLiteral` into an [`ArrayPattern`].
     #[must_use]
-    pub fn into_pattern(self, strict: bool) -> Option<ArrayPattern> {
+    pub fn into_pattern(mut self, strict: bool) -> Option<ArrayPattern> {
         if self.has_trailing_comma_spread() {
             return None;
         }
 
         let mut bindings = Vec::with_capacity(self.arr.len());
-        let mut elements = self.arr.into_iter();
+        let mut elements = mem::take(&mut self.arr).into_iter();
         while let Some(expr) = elements.next() {
             let Some(expr) = expr else {
                 bindings.push(ArrayPatternElement::Elision);
@@ -87,11 +91,11 @@ impl ArrayLiteral {
                             bindings.push(ArrayPatternElement::PropertyAccessRest { access });
                         }
                         Expression::ArrayLiteral(array) => {
-                            let pattern = array.into_pattern(strict)?.into();
+                            let pattern = grow(|| array.into_pattern(strict))?.into();
                             bindings.push(ArrayPatternElement::PatternRest { pattern });
                         }
                         Expression::ObjectLiteral(object) => {
-                            let pattern = object.into_pattern(strict)?.into();
+                            let pattern = grow(|| object.into_pattern(strict))?.into();
                             bindings.push(ArrayPatternElement::PatternRest { pattern });
                         }
                         _ => return None,
@@ -124,14 +128,14 @@ impl ArrayLiteral {
                     });
                 }
                 Expression::ArrayLiteral(array) => {
-                    let pattern = array.into_pattern(strict)?.into();
+                    let pattern = grow(|| array.into_pattern(strict))?.into();
                     bindings.push(ArrayPatternElement::Pattern {
                         pattern,
                         default_init: None,
                     });
                 }
                 Expression::ObjectLiteral(object) => {
-                    let pattern = object.into_pattern(strict)?.into();
+                    let pattern = grow(|| object.into_pattern(strict))?.into();
                     bindings.push(ArrayPatternElement::Pattern {
                         pattern,
                         default_init: None,

@@ -174,6 +174,15 @@ impl Span {
         Self { start, end }
     }
 
+    /// The span from the start of `first` to the end of `last`.
+    #[inline]
+    pub(crate) const fn between(first: Self, last: Self) -> Self {
+        Self {
+            start: first.start,
+            end: last.end,
+        }
+    }
+
     /// Gets the starting position of the span.
     #[inline]
     #[must_use]

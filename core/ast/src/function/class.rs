@@ -1,4 +1,5 @@
 use super::{FormalParameterList, FunctionBody, FunctionExpression};
+use crate::nested::drop_nested;
 use crate::{
     Declaration, LinearPosition, LinearSpan, LinearSpanIgnoreEq, Span, Spanned, block_to_string,
     expression::{Expression, Identifier},
@@ -32,6 +33,8 @@ pub struct ClassDeclaration {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Scope,
 }
+
+drop_nested!(ClassDeclaration, super_ref, elements);
 
 impl ClassDeclaration {
     /// Creates a new class declaration.
@@ -180,6 +183,8 @@ pub struct ClassExpression {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Option<Scope>,
 }
+
+drop_nested!(ClassExpression, super_ref, elements);
 
 impl ClassExpression {
     /// Creates a new class expression.

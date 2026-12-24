@@ -1,5 +1,6 @@
 //! Template literal Expression.
 
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     expression::Expression,
@@ -22,6 +23,8 @@ pub struct TemplateLiteral {
     elements: Box<[TemplateElement]>,
     span: Span,
 }
+
+drop_nested!(TemplateLiteral, elements);
 
 /// Manual implementation, because string and expression in the element list must always appear in order.
 #[cfg(feature = "arbitrary")]

@@ -1,4 +1,5 @@
 use super::Expression;
+use crate::nested::drop_nested;
 use crate::{
     Span, Spanned,
     visitor::{VisitWith, Visitor, VisitorMut},
@@ -22,6 +23,8 @@ pub struct Parenthesized {
     span: Span,
 }
 
+drop_nested!(Parenthesized, expression);
+
 impl Parenthesized {
     /// Creates a parenthesized expression.
     #[inline]
@@ -42,8 +45,8 @@ impl Parenthesized {
 
     /// Consumes the node, returning the expression inside of the parentheses.
     #[must_use]
-    pub fn into_expression(self) -> Expression {
-        *self.expression
+    pub fn into_expression(mut self) -> Expression {
+        self.expression.take()
     }
 }
 
