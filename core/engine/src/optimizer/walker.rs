@@ -1,4 +1,3 @@
-use super::PassAction;
 use boa_ast::{
     Expression,
     visitor::{VisitWith, VisitorMut},
@@ -8,25 +7,18 @@ use std::{convert::Infallible, ops::ControlFlow};
 /// The utility structure that traverses the AST.
 pub(crate) struct Walker<F>
 where
-    F: FnMut(&mut Expression) -> PassAction<Expression>,
+    F: FnMut(&mut Expression),
 {
     /// The function to be applied to the node.
     f: F,
-
-    /// Did a change happen while traversing.
-    changed: bool,
 }
 
 impl<F> Walker<F>
 where
-    F: FnMut(&mut Expression) -> PassAction<Expression>,
+    F: FnMut(&mut Expression),
 {
     pub(crate) const fn new(f: F) -> Self {
-        Self { f, changed: false }
-    }
-
-    pub(crate) const fn changed(&self) -> bool {
-        self.changed
+        Self { f }
     }
 
     /// Walk the AST in postorder.
@@ -37,7 +29,7 @@ where
 
 impl<'ast, F> VisitorMut<'ast> for Walker<F>
 where
-    F: FnMut(&mut Expression) -> PassAction<Expression>,
+    F: FnMut(&mut Expression),
 {
     type BreakTy = Infallible;
 
@@ -45,14 +37,7 @@ where
     fn visit_expression_mut(&mut self, expr: &'ast mut Expression) -> ControlFlow<Self::BreakTy> {
         expr.visit_with_mut(self)?;
 
-        match (self.f)(expr) {
-            PassAction::Keep => {}
-            PassAction::Modified => self.changed = true,
-            PassAction::Replace(new) => {
-                *expr = new;
-                self.changed = true;
-            }
-        }
+        (self.f)(expr);
 
         ControlFlow::Continue(())
     }

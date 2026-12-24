@@ -141,6 +141,11 @@ impl Hash for Name {
     }
 }
 
+/// The bit in [`Inner::name_filter`] for a name with the given hash.
+const fn filter_bit(hash: u32) -> u64 {
+    1 << (hash % 64)
+}
+
 /// The bindings of a scope, in declaration order, indexed by name.
 type Bindings = IndexMap<Name, Binding, BuildHasherDefault<FxHasher>>;
 
@@ -200,6 +205,8 @@ pub(crate) struct Inner {
     outer: Option<Scope>,
     index: Cell<u32>,
     bindings: RefCell<Bindings>,
+    // One bit for each name in `bindings`, to rule out most of the lookups that find nothing.
+    name_filter: Cell<u64>,
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
@@ -219,6 +226,7 @@ impl Scope {
                 outer: None,
                 index: Cell::default(),
                 bindings: RefCell::default(),
+                name_filter: Cell::new(0),
                 function: true,
                 this_escaped: Cell::new(false),
                 super_or_new_target: Cell::new(false),
@@ -235,6 +243,7 @@ impl Scope {
                 unique_id: parent.inner.context.next_unique_id(),
                 index: Cell::new(parent.inner.index.get() + 1),
                 bindings: RefCell::default(),
+                name_filter: Cell::new(0),
                 function,
                 this_escaped: Cell::new(false),
                 super_or_new_target: Cell::new(false),
@@ -304,6 +313,16 @@ impl Scope {
         }
     }
 
+    /// Returns `false` if this scope has no binding with the given name.
+    fn may_contain(&self, name: NameRef<'_>) -> bool {
+        self.inner.name_filter.get() & filter_bit(name.hash) != 0
+    }
+
+    fn add_to_filter(&self, name: &Name) {
+        let filter = &self.inner.name_filter;
+        filter.set(filter.get() | filter_bit(name.hash));
+    }
+
     /// Iterates over this scope and all of its outer scopes.
     fn chain(&self) -> impl Iterator<Item = &Self> {
         std::iter::successors(Some(self), |scope| scope.outer())
@@ -318,7 +337,9 @@ impl Scope {
     ) -> IdentifierReference {
         let name = name.into();
         for scope in self.chain() {
-            if let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name) {
+            if scope.may_contain(name)
+                && let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name)
+            {
                 return scope.reference(name, binding);
             }
         }
@@ -421,7 +442,9 @@ impl Scope {
         let mut crossed_function_border = false;
         let mut current = self;
         loop {
-            if let Some(binding) = current.inner.bindings.borrow_mut().get_mut(&name) {
+            if current.may_contain(name)
+                && let Some(binding) = current.inner.bindings.borrow_mut().get_mut(&name)
+            {
                 binding.flags.insert(BindingFlags::ACCESSED);
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
@@ -481,7 +504,9 @@ impl Scope {
         flags.set(BindingFlags::LEX, !function_scope);
         flags.set(BindingFlags::ESCAPES, self.is_global());
         let index = bindings.len() as u32;
-        let entry = bindings.entry(Name::new(name));
+        let name = Name::new(name);
+        self.add_to_filter(&name);
+        let entry = bindings.entry(name);
         let name = entry.key().clone();
         self.locator(&name, entry.or_insert(Binding { index, flags }))
     }
@@ -491,7 +516,9 @@ impl Scope {
     pub(crate) fn create_immutable_binding(&self, name: JsString, strict: bool) {
         let mut bindings = self.inner.bindings.borrow_mut();
         let index = bindings.len() as u32;
-        if let Entry::Vacant(entry) = bindings.entry(Name::new(name)) {
+        let name = Name::new(name);
+        self.add_to_filter(&name);
+        if let Entry::Vacant(entry) = bindings.entry(name) {
             let mut flags = BindingFlags::LEX;
             flags.set(BindingFlags::STRICT, strict);
             flags.set(BindingFlags::ESCAPES, self.is_global());
@@ -530,7 +557,9 @@ impl Scope {
         name: NameRef<'_>,
     ) -> Result<IdentifierReference, BindingLocatorError> {
         for scope in scopes {
-            if let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name) {
+            if scope.may_contain(name)
+                && let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name)
+            {
                 return if binding.is_mutable() {
                     Ok(scope.reference(name, binding))
                 } else if binding.is_strict() {

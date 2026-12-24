@@ -7,7 +7,7 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
+use boa_ast::{LinearPosition, LinearSpan, PositionGroup, Punctuator, Span, Spanned};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
 
@@ -16,6 +16,30 @@ use buffered_lexer::BufferedLexer;
 pub(super) enum SemicolonResult<'s> {
     Found(Option<&'s Token>),
     NotFound(&'s Token),
+}
+
+/// Where a token that was taken from the cursor is in the source code.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TokenPosition {
+    span: Span,
+    linear_span: LinearSpan,
+}
+
+impl TokenPosition {
+    fn new(token: &Token) -> Self {
+        Self {
+            span: token.span(),
+            linear_span: token.linear_span(),
+        }
+    }
+
+    pub(super) const fn span(self) -> Span {
+        self.span
+    }
+
+    pub(super) const fn linear_span(self) -> LinearSpan {
+        self.linear_span
+    }
 }
 
 /// How many of some rarely used syntax nodes have been parsed so far.
@@ -214,21 +238,51 @@ where
         self.buffered_lexer.has_private_identifiers()
     }
 
+    /// Takes the next token if it was already peeked and is of kind `kind`.
+    #[inline]
+    fn take_peeked(&mut self, kind: &TokenKind) -> Option<TokenPosition> {
+        let token = self.buffered_lexer.peeked()?;
+        let same = match (token.kind(), kind) {
+            // these are most of the calls, and cheap to compare
+            (TokenKind::Punctuator(a), TokenKind::Punctuator(b)) => a == b,
+            (a, b) => a == b,
+        };
+        if !same {
+            return None;
+        }
+        let position = TokenPosition::new(token);
+        self.buffered_lexer.skip_peeked();
+        Some(position)
+    }
+
     /// Returns an error if the next token is not of kind `kind`.
+    #[inline]
     pub(super) fn expect<K>(
         &mut self,
         kind: K,
         context: &'static str,
         interner: &mut Interner,
-    ) -> ParseResult<Token>
+    ) -> ParseResult<TokenPosition>
     where
         K: Into<TokenKind>,
     {
-        let next_token = self.next(interner).or_abrupt()?;
         let kind = kind.into();
+        if let Some(position) = self.take_peeked(&kind) {
+            return Ok(position);
+        }
+        self.expect_next(&kind, context, interner)
+    }
 
-        if next_token.kind() == &kind {
-            Ok(next_token)
+    fn expect_next(
+        &mut self,
+        kind: &TokenKind,
+        context: &'static str,
+        interner: &mut Interner,
+    ) -> ParseResult<TokenPosition> {
+        let next_token = self.next(interner).or_abrupt()?;
+
+        if next_token.kind() == kind {
+            Ok(TokenPosition::new(&next_token))
         } else {
             Err(Error::expected(
                 [kind.to_string(interner)],
@@ -321,26 +375,30 @@ where
             })
     }
 
-    /// Advance the cursor to the next token and retrieve it, only if it's of `kind` type.
+    /// Advance the cursor past the next token and get its position, only if it's of `kind` type.
     ///
-    /// When the next token is a `kind` token, get the token, otherwise return `None`.
+    /// When the next token is not a `kind` token it returns `None`.
     ///
     /// No next token also returns None.
     pub(super) fn next_if<K>(
         &mut self,
         kind: K,
         interner: &mut Interner,
-    ) -> ParseResult<Option<Token>>
+    ) -> ParseResult<Option<TokenPosition>>
     where
         K: Into<TokenKind>,
     {
-        if let Some(token) = self.peek(0, interner)?
-            && token.kind() == &kind.into()
-        {
-            self.next(interner)
-        } else {
-            Ok(None)
+        let kind = kind.into();
+        if let Some(position) = self.take_peeked(&kind) {
+            return Ok(Some(position));
         }
+
+        let Some(token) = self.peek(0, interner)?.filter(|t| *t.kind() == kind) else {
+            return Ok(None);
+        };
+        let position = TokenPosition::new(token);
+        self.advance(interner);
+        Ok(Some(position))
     }
 
     /// Gets current linear position in the source code.

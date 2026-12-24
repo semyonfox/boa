@@ -44,6 +44,18 @@ pub(crate) enum PassAction<T> {
     Replace(T),
 }
 
+impl<T> PassAction<T> {
+    /// Applies the action to the node, and returns if that changed it.
+    fn apply_to(self, node: &mut T) -> bool {
+        match self {
+            Self::Keep => return false,
+            Self::Modified => {}
+            Self::Replace(new) => *node = new,
+        }
+        true
+    }
+}
+
 /// Contains statistics about the optimizer execution.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OptimizerStatistics {
@@ -102,70 +114,37 @@ impl<'context> Optimizer<'context> {
         }
     }
 
-    /// Run the constant folding optimization on an expression.
+    /// Run constant folding and strength reduction on an expression.
     ///
-    /// Returns `false` if there is nothing for the strength reduction to do afterwards.
-    fn run_constant_folding_pass(&mut self, expr: &mut Expression) -> bool {
-        self.statistics.constant_folding_run_count += 1;
-
-        let mut may_reduce = false;
-        for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.constant_folding_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                let action = ConstantFolding::fold_expression(expr, self.context);
-                // every expression that is left in the end was kept at least once
-                may_reduce |=
-                    matches!(action, PassAction::Keep) && StrengthReduction::may_reduce(expr);
-                action
-            });
-            // NOTE: postoder traversal is optimal for constant folding,
-            // since it evaluates the tree bottom-up.
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
-            }
-        }
-        may_reduce
-    }
-
-    /// Maximum number of iterations for optimization passes.
-    /// This prevents infinite loops if a pass has a bug that keeps producing changes.
-    const MAX_PASS_ITERATIONS: usize = 10;
-
-    /// Run the strength reduction optimization on an expression.
-    fn run_strength_reduction_pass(&mut self, expr: &mut Expression) {
-        self.statistics.strength_reduction_run_count += 1;
-
-        for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.strength_reduction_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                StrengthReduction::reduce_expression(expr)
-            });
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
-            }
-        }
-    }
-
+    /// What they do with an expression only depends on its operands, and they replace it with
+    /// something they would keep. So by going bottom-up a single walk is enough for both, and
+    /// the passes in the statistics that would only confirm that are not run.
     fn run_all(&mut self, expr: &mut Expression) {
-        let may_reduce = !self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::CONSTANT_FOLDING)
-            || self.run_constant_folding_pass(expr);
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::STRENGTH_REDUCTION)
-        {
-            if may_reduce {
-                self.run_strength_reduction_pass(expr);
-            } else {
-                // one run with a single pass that doesn't find anything
-                self.statistics.strength_reduction_run_count += 1;
-                self.statistics.strength_reduction_pass_count += 1;
+        let options = self.context.optimizer_options();
+        let fold = options.contains(OptimizerOptions::CONSTANT_FOLDING);
+        let reduce = options.contains(OptimizerOptions::STRENGTH_REDUCTION);
+        if !fold && !reduce {
+            return;
+        }
+
+        let (mut folded, mut reduced) = (false, false);
+        let mut walker = Walker::new(|expr| {
+            if fold {
+                folded |= ConstantFolding::fold_expression(expr, self.context).apply_to(expr);
             }
+            if reduce {
+                reduced |= StrengthReduction::reduce_expression(expr).apply_to(expr);
+            }
+        });
+        walker.walk_expression_postorder(expr);
+
+        if fold {
+            self.statistics.constant_folding_run_count += 1;
+            self.statistics.constant_folding_pass_count += 1 + usize::from(folded);
+        }
+        if reduce {
+            self.statistics.strength_reduction_run_count += 1;
+            self.statistics.strength_reduction_pass_count += 1 + usize::from(reduced);
         }
     }
 

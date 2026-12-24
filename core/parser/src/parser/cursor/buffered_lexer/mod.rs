@@ -208,20 +208,27 @@ where
         }
     }
 
-    /// Drops the next token if it was already peeked and isn't a line terminator.
-    ///
-    /// Returns `false` if it did nothing.
-    pub(super) fn skip_peeked(&mut self) -> bool {
+    /// Gets the next token if it was already peeked and isn't a line terminator.
+    #[inline]
+    pub(super) fn peeked(&self) -> Option<&Token> {
         if self.read_index == self.write_index {
-            return false;
+            return None;
         }
-        let slot = &mut self.peeked[self.read_index];
-        let Some(token) = slot else { return false };
-        if matches!(token.kind(), TokenKind::LineTerminator) {
+        self.peeked[self.read_index]
+            .as_ref()
+            .filter(|token| !matches!(token.kind(), TokenKind::LineTerminator))
+    }
+
+    /// Drops the token that [`BufferedLexer::peeked`] returns.
+    ///
+    /// Returns `false` if there is none.
+    #[inline]
+    pub(super) fn skip_peeked(&mut self) -> bool {
+        let Some(token) = self.peeked() else {
             return false;
-        }
+        };
         self.last_linear_pos = token.linear_span().end();
-        *slot = None;
+        self.peeked[self.read_index] = None;
         self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
         true
     }
@@ -256,12 +263,8 @@ where
         );
 
         // Most of the calls ask again for a token that was already peeked.
-        if skip_n == 0
-            && self.read_index != self.write_index
-            && let Some(token) = &self.peeked[self.read_index]
-            && !(skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator))
-        {
-            return Ok(self.peeked[self.read_index].as_ref());
+        if skip_n == 0 && self.peeked().is_some() {
+            return Ok(self.peeked());
         }
 
         self.peek_far(skip_n, skip_line_terminators, interner)
