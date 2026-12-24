@@ -575,6 +575,53 @@ fn recursion_in_async_gen_throws_uncatchable_error() {
 }
 
 #[test]
+fn runtime_limit_in_async_generator_body() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(128);
+            context.runtime_limits_mut().set_loop_iteration_limit(10);
+        }),
+        TestAction::run(indoc! {r#"
+            var log = [];
+            function overflow() { overflow(); }
+            async function* onFirstCall() {
+                try { overflow(); } catch { log.push("caught"); } finally { log.push("finally"); }
+            }
+            async function* afterYield() { yield 1; while (true) {} }
+            async function* afterAwait() { await 0; overflow(); }
+
+            // a completed generator with an empty queue settles these in order
+            function callAgain(generator) {
+                generator.next().then(r => log.push(r.value, r.done));
+                generator.return(7).then(r => log.push(r.value, r.done));
+                generator.throw(8).catch(e => log.push(e));
+            }
+
+            var first = onFirstCall();
+            var second = afterYield();
+            var third = afterAwait();
+            second.next().then(r => log.push(r.value, r.done));
+        "#}),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert_runtime_limit_error("first.next()", RuntimeLimitError::Recursion),
+        TestAction::assert_runtime_limit_error("second.next()", RuntimeLimitError::LoopIteration),
+        // the second request is still queued when the error is hit in a job
+        TestAction::run("third.next(); third.next();"),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::run("callAgain(first)"),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::run("callAgain(second)"),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::run("callAgain(third)"),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert_eq(
+            "log.join()",
+            js_str!("1,false,,true,7,true,8,,true,7,true,8,,true,7,true,8"),
+        ),
+    ]);
+}
+
+#[test]
 fn recursion_in_setter_throws_uncatchable_error() {
     run_test_actions([
         TestAction::inspect_context(|context| {

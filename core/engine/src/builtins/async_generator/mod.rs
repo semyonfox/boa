@@ -107,6 +107,16 @@ impl IntrinsicObject for AsyncGenerator {
 impl AsyncGenerator {
     const NAME: JsString = StaticJsStrings::ASYNC_GENERATOR;
 
+    /// Completes the generator after an uncatchable error, which skips the code that closes it.
+    ///
+    /// The queued requests are dropped, so their promises stay pending like the promise of an
+    /// async function that is stopped by the same error.
+    pub(crate) fn abort(&mut self) {
+        self.state = AsyncGeneratorState::Completed;
+        self.context = None;
+        self.queue.clear();
+    }
+
     /// `AsyncGenerator.prototype.next ( value )`
     ///
     /// More information:
@@ -412,15 +422,15 @@ impl AsyncGenerator {
         let promise_capability = &next.capability;
 
         // 5. Let value be completion.[[Value]].
-        match completion {
+        let result = match completion {
             // 6. If completion is a throw completion, then
             Err(e) => {
                 // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « value »).
-                promise_capability.reject().call(
-                    &JsValue::undefined(),
-                    &[e.into_opaque(context)?],
-                    context,
-                )?;
+                e.into_opaque(context).and_then(|value| {
+                    promise_capability
+                        .reject()
+                        .call(&JsValue::undefined(), &[value], context)
+                })
             }
 
             // 7. Else,
@@ -450,9 +460,16 @@ impl AsyncGenerator {
                     &JsValue::undefined(),
                     &[iterator_result],
                     context,
-                )?;
+                )
             }
+        };
+
+        // only uncatchable errors can get here, and nothing would drain the queue after one
+        if let Err(err) = result {
+            generator.borrow_mut().data_mut().abort();
+            return Err(err);
         }
+
         // 8. Return unused.
         Ok(())
     }
@@ -464,7 +481,8 @@ impl AsyncGenerator {
     ///
     /// # Errors
     ///
-    /// Returns `EngineError::Panic` if `generator` is neither in the `SuspendedStart` nor in the `SuspendedYield` states.
+    /// Returns `EngineError::Panic` if `generator` is neither in the `SuspendedStart` nor in the `SuspendedYield` states,
+    /// or the uncatchable error that stopped the generator.
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-asyncgeneratorresume
     pub(crate) fn resume(
@@ -500,11 +518,17 @@ impl AsyncGenerator {
         // 6. Push genContext onto the execution context stack; genContext is now the running execution context.
         let result = generator_context.resume(Some(value), resume_kind, context);
 
+        // 8. Assert: result is never an abrupt completion.
+        //
+        // Note: Uncatchable errors are the exception, since they have to reach the host.
+        if let CompletionRecord::Throw(err) = result {
+            assert!(!err.is_catchable());
+            generator.borrow_mut().data_mut().abort();
+            return Err(err);
+        }
+
         // 7. Resume the suspended evaluation of genContext using completion as the result of the operation that suspended it. Let result be the Completion Record returned by the resumed computation.
         generator.borrow_mut().data_mut().context = Some(generator_context);
-
-        // 8. Assert: result is never an abrupt completion.
-        assert!(!result.is_throw_completion());
 
         // 9. Assert: When we return here, genContext has already been removed from the execution context stack and
         //    callerContext is the currently running execution context.

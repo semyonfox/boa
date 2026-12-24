@@ -72,17 +72,22 @@ impl Await {
                     // NOTE: We need to get the object before resuming, since it could clear the stack.
                     let async_generator = r#gen.async_generator_object()?;
 
-                    r#gen.resume(
+                    let result = r#gen.resume(
                         Some(args.get_or_undefined(0).clone()),
                         GeneratorResumeKind::Normal,
                         context,
                     );
 
                     if let Some(async_generator) = async_generator {
-                        async_generator
+                        let mut async_generator = async_generator
                             .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
+                            .js_expect("must be async generator")?;
+                        // an uncatchable error skips the code that closes the generator
+                        if result.is_throw_completion() {
+                            async_generator.abort();
+                        } else {
+                            async_generator.context = Some(r#gen);
+                        }
                     }
 
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
@@ -113,17 +118,22 @@ impl Await {
                     // NOTE: We need to get the object before resuming, since it could clear the stack.
                     let async_generator = r#gen.async_generator_object()?;
 
-                    r#gen.resume(
+                    let result = r#gen.resume(
                         Some(args.get_or_undefined(0).clone()),
                         GeneratorResumeKind::Throw,
                         context,
                     );
 
                     if let Some(async_generator) = async_generator {
-                        async_generator
+                        let mut async_generator = async_generator
                             .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
+                            .js_expect("must be async generator")?;
+                        // an uncatchable error skips the code that closes the generator
+                        if result.is_throw_completion() {
+                            async_generator.abort();
+                        } else {
+                            async_generator.context = Some(r#gen);
+                        }
                     }
 
                     Ok(JsValue::undefined())

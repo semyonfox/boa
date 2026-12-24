@@ -1261,15 +1261,14 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    match continuation.call(
+                    let result = match continuation.call(
                         CompletionRecord::Normal(args.get_or_undefined(0).clone()),
                         context,
                     ) {
-                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)?
-                            .await_native(continuation.clone(), context),
-                        ControlFlow::Break(Err(err)) => return Err(err),
-                        ControlFlow::Break(Ok(())) => {}
-                    }
+                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)
+                            .map(|promise| promise.await_native(continuation.clone(), context)),
+                        ControlFlow::Break(result) => result,
+                    };
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();
@@ -1281,6 +1280,9 @@ impl JsPromise {
                             .js_expect("must be async generator")?
                             .context = Some(r#gen);
                     }
+
+                    // the stack and frame are restored by now, so it is safe to leave
+                    result?;
 
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
                     // f. Return undefined.
@@ -1327,17 +1329,16 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    match continuation.call(
+                    let result = match continuation.call(
                         CompletionRecord::Throw(JsError::from_opaque(
                             args.get_or_undefined(0).clone(),
                         )),
                         context,
                     ) {
-                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)?
-                            .await_native(continuation.clone(), context),
-                        ControlFlow::Break(Err(err)) => return Err(err),
-                        ControlFlow::Break(Ok(())) => {}
-                    }
+                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)
+                            .map(|promise| promise.await_native(continuation.clone(), context)),
+                        ControlFlow::Break(result) => result,
+                    };
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();
@@ -1349,6 +1350,9 @@ impl JsPromise {
                             .js_expect("must be async generator")?
                             .context = Some(r#gen);
                     }
+
+                    // the stack and frame are restored by now, so it is safe to leave
+                    result?;
 
                     Ok(JsValue::undefined())
                 },
