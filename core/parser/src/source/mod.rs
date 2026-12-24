@@ -149,12 +149,11 @@ pub trait ReadChar {
     /// This is only a shortcut for calling [`ReadChar::next_char`] in a loop. Implementations can
     /// stop at any point, and never read more input, so taking nothing doesn't mean that the next
     /// character isn't accepted.
-    fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
+    fn take_ascii_while<F>(&mut self, _pred: F, _out: &mut Vec<u16>)
     where
         F: Fn(u8) -> bool,
         Self: Sized,
     {
-        let _ = (pred, out);
     }
 }
 

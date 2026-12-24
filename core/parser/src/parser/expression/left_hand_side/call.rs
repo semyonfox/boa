@@ -119,8 +119,7 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let mut lhs = self.call;
 
-        while let Some(token) = cursor.peek(0, interner)?.cloned() {
-            let lhs_span_start = lhs.span().start();
+        while let Some(token) = cursor.peek(0, interner)? {
             match token.kind() {
                 TokenKind::Punctuator(Punctuator::OpenParen) => {
                     let (args, args_span) = Arguments::new(self.allow_yield, self.allow_await)
@@ -131,6 +130,7 @@ where
                     cursor.advance(interner);
 
                     let token = cursor.next(interner).or_abrupt()?;
+                    let lhs_span_start = lhs.span().start();
                     let access = match token.kind() {
                         TokenKind::IdentifierName((name, _)) => {
                             SimplePropertyAccess::new(lhs, Identifier::new(*name, token.span()))

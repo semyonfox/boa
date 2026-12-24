@@ -242,6 +242,15 @@ where
             "you cannot skip more than {MAX_PEEK_SKIP} elements",
         );
 
+        // Most of the calls ask again for a token that was already peeked.
+        if skip_n == 0
+            && self.read_index != self.write_index
+            && let Some(token) = &self.peeked[self.read_index]
+            && !(skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator))
+        {
+            return Ok(self.peeked[self.read_index].as_ref());
+        }
+
         let mut read_index = self.read_index;
         let mut count = 0;
         let res_token = loop {

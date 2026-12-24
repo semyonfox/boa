@@ -235,8 +235,9 @@ where
         };
 
         // Review if we are trying to assign to an invalid left hand side expression.
-        if let Some(tok) = cursor.peek(0, interner)?.cloned() {
-            match tok.kind() {
+        if let Some(tok) = cursor.peek(0, interner)? {
+            let tok_start = tok.span().start();
+            match *tok.kind() {
                 TokenKind::Punctuator(Punctuator::Assign) => {
                     cursor.advance(interner);
                     cursor.set_goal(InputElement::RegExp);
@@ -256,7 +257,7 @@ where
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            tok_start,
                         )));
                     }
                 }
@@ -279,7 +280,7 @@ where
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            tok_start,
                         )));
                     }
                 }

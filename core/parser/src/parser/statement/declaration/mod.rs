@@ -24,7 +24,7 @@ pub(in crate::parser) use self::{
 };
 use crate::{
     Error,
-    lexer::TokenKind,
+    lexer::{Token, TokenKind},
     parser::{AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser},
     source::ReadChar,
 };
@@ -66,11 +66,8 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
-        let tok_kind = tok.kind().clone();
-        let tok_span = tok.span();
-        let tok_str = tok.to_string(interner);
 
-        match tok_kind {
+        match tok.kind() {
             TokenKind::Keyword((Keyword::Function | Keyword::Async | Keyword::Class, _)) => {
                 HoistableDeclaration::new(self.allow_yield, self.allow_await, false)
                     .parse(cursor, interner)
@@ -96,35 +93,28 @@ where
                     .parse(cursor, interner)
                     .map(Into::into);
                 }
-                Err(Error::expected(
-                    [
-                        Keyword::Function.to_string(),
-                        Keyword::Async.to_string(),
-                        Keyword::Class.to_string(),
-                        Keyword::Const.to_string(),
-                        Keyword::Let.to_string(),
-                        Keyword::Using.to_string(),
-                    ],
-                    tok_str,
-                    tok_span,
-                    "export declaration",
-                ))
+                let tok = cursor.peek(0, interner).or_abrupt()?;
+                Err(expected_declaration(tok, interner))
             }
-            _ => Err(Error::expected(
-                [
-                    Keyword::Function.to_string(),
-                    Keyword::Async.to_string(),
-                    Keyword::Class.to_string(),
-                    Keyword::Const.to_string(),
-                    Keyword::Let.to_string(),
-                    Keyword::Using.to_string(),
-                ],
-                tok_str,
-                tok_span,
-                "export declaration",
-            )),
+            _ => Err(expected_declaration(tok, interner)),
         }
     }
+}
+
+fn expected_declaration(token: &Token, interner: &Interner) -> Error {
+    Error::expected(
+        [
+            Keyword::Function.to_string(),
+            Keyword::Async.to_string(),
+            Keyword::Class.to_string(),
+            Keyword::Const.to_string(),
+            Keyword::Let.to_string(),
+            Keyword::Using.to_string(),
+        ],
+        token.to_string(interner),
+        token.span(),
+        "export declaration",
+    )
 }
 
 /// Parses a `from` clause.
