@@ -180,6 +180,13 @@ impl CallFrame {
         self
     }
 
+    /// Is the instruction that is being executed strict mode code?
+    #[inline]
+    pub(crate) fn strict(&self) -> bool {
+        // -1 because `pc` already points to the next instruction
+        self.code_block.strict_at(self.pc.saturating_sub(1))
+    }
+
     /// Returns the index of `this` in the stack.
     pub(crate) fn this_index(&self) -> usize {
         self.fp as usize

@@ -14,7 +14,7 @@ use bitflags::bitflags;
 use boa_ast::scope::{BindingLocator, Scope};
 use boa_gc::{Finalize, Gc, Trace, empty_trace};
 use itertools::Itertools;
-use std::{cell::Cell, fmt::Display, fmt::Write as _};
+use std::{cell::Cell, fmt::Display, fmt::Write as _, ops::Range};
 use thin_vec::ThinVec;
 
 use super::{
@@ -50,6 +50,9 @@ bitflags! {
 
         /// If the function requires a function scope.
         const HAS_FUNCTION_SCOPE = 0b1_0000_0000;
+
+        /// Some parts of this sloppy code are strict, see [`Constant::StrictRanges`].
+        const HAS_STRICT_RANGES = 0b10_0000_0000;
 
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
@@ -106,6 +109,12 @@ pub(crate) enum Constant {
     /// Declarative or function scope.
     // Safety: Nothing in `Scope` needs tracing, so this is safe.
     Scope(#[unsafe_ignore_trace] Scope),
+
+    /// The sorted `pc` ranges of the class heritages and computed class keys in sloppy code.
+    ///
+    /// Always the last constant, and only there with [`CodeBlockFlags::HAS_STRICT_RANGES`].
+    // Safety: Nothing in a range needs tracing, so this is safe.
+    StrictRanges(#[unsafe_ignore_trace] ThinVec<Range<u32>>),
 }
 
 /// Binding information about a global function.
@@ -241,8 +250,29 @@ impl CodeBlock {
     }
 
     /// Check if the function is in strict mode.
+    ///
+    /// Running code has to use [`CallFrame::strict()`](super::CallFrame::strict) instead,
+    /// as parts of a sloppy function can be strict.
     pub(crate) fn strict(&self) -> bool {
         self.flags.get().contains(CodeBlockFlags::STRICT)
+    }
+
+    /// Check if the instruction that contains `pc` is strict mode code.
+    #[inline]
+    pub(crate) fn strict_at(&self, pc: u32) -> bool {
+        let flags = self.flags.get();
+        flags.contains(CodeBlockFlags::STRICT)
+            || (flags.contains(CodeBlockFlags::HAS_STRICT_RANGES) && self.in_strict_range(pc))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn in_strict_range(&self, pc: u32) -> bool {
+        let Some(Constant::StrictRanges(ranges)) = self.constants.last() else {
+            return false;
+        };
+        let index = ranges.partition_point(|range| range.end <= pc);
+        ranges.get(index).is_some_and(|range| range.contains(&pc))
     }
 
     /// Indicates if the function is an expression and has a binding identifier.
@@ -1024,6 +1054,9 @@ impl Display for CodeBlock {
                             v.scope_index(),
                             v.num_bindings()
                         )?;
+                    }
+                    Constant::StrictRanges(ranges) => {
+                        writeln!(f, "[STRICT RANGES] {ranges:04x?}")?;
                     }
                 }
             }

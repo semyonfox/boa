@@ -20,12 +20,15 @@ impl DeletePropertyByName {
     ) -> JsResult<()> {
         let object = context.vm.take_register(object_register.into());
         let object = object.to_object(context)?;
-        let code_block = context.vm.frame().code_block();
-        let key = code_block.constant_string(index.into()).into();
-        let strict = code_block.strict();
+        let key = context
+            .vm
+            .frame()
+            .code_block()
+            .constant_string(index.into())
+            .into();
 
         let result = object.__delete__(&key, &mut InternalMethodPropertyContext::new(context))?;
-        if !result && strict {
+        if !result && context.vm.frame().strict() {
             return Err(JsNativeError::typ()
                 .with_message("Cannot delete property")
                 .into());
@@ -65,7 +68,7 @@ impl DeletePropertyByValue {
             &property_key,
             &mut InternalMethodPropertyContext::new(context),
         )?;
-        if !result && context.vm.frame().code_block().strict() {
+        if !result && context.vm.frame().strict() {
             return Err(JsNativeError::typ()
                 .with_message("Cannot delete property")
                 .into());

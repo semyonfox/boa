@@ -333,3 +333,61 @@ fn super_in_field_initializers() {
         TestAction::assert_eq("P.all()", js_str!("static bq,static bq,static bq1")),
     ]);
 }
+
+#[test]
+fn keys_and_heritage_are_strict_in_sloppy_code() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var frozen = Object.freeze({ a: 1 });
+            function error(f) {
+                try { f(); } catch (e) { return e.name; }
+            }
+            function* g() {
+                try {
+                    class C { [(yield 1, undeclared = 1)]() {} }
+                } catch (e) {
+                    sloppy = e.name;
+                }
+            }
+        "#}),
+        TestAction::assert_eq(
+            indoc! {r#"
+                [
+                    () => class { [undeclared = 1]() {} },
+                    () => class { [undeclared = 1]; },
+                    () => class { static [undeclared = 1]; },
+                    () => class extends (undeclared = Object) {},
+                    () => class { [[undeclared] = [1]]() {} },
+                    () => class { [eval("undeclared = 1")]() {} },
+                    () => class { [frozen.a = 2]() {} },
+                    () => class { [frozen["a"] = 2]() {} },
+                    () => class { [delete frozen.a]() {} },
+                    () => class { [delete frozen["a"]]() {} },
+                    function f() { class C { [f = 1]() {} } },
+                    function f() { class C { [f += 1]() {} } },
+                    function f() { class C { [f++]() {} } },
+                    function f() { class C { [eval("f = 1")]() {} } },
+                ].map(error).join()
+            "#},
+            js_str!(
+                "ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,\
+                TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
+            ),
+        ),
+        TestAction::run("var i = g(); i.next(); i.next();"),
+        TestAction::assert_eq("sloppy", js_str!("ReferenceError")),
+        TestAction::run("class C { [eval('var q = 5; q')]() {} }"),
+        TestAction::assert_eq("typeof q", js_str!("undefined")),
+        // the code around it stays sloppy
+        TestAction::assert_eq(
+            indoc! {r#"
+                function assign() { callee = 1; return "k"; }
+                class D extends (0, Object) { [assign()]() {} }
+                frozen.a = 2;
+                after = 1;
+                callee + after
+            "#},
+            2,
+        ),
+    ]);
+}

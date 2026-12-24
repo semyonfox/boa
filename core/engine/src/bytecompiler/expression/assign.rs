@@ -164,12 +164,14 @@ impl ByteCompiler<'_> {
                                     dst,
                                 );
                             }
-                            Err(BindingLocatorError::MutateImmutable) => {
+                            Err(BindingLocatorError::Silent) if !compiler.strict() => {}
+                            Err(
+                                BindingLocatorError::MutateImmutable | BindingLocatorError::Silent,
+                            ) => {
                                 let index =
                                     compiler.get_or_insert_string(binding.locator().name().clone());
                                 compiler.bytecode.emit_throw_mutate_immutable(index.into());
                             }
-                            Err(BindingLocatorError::Silent) => {}
                         }
                     } else {
                         compiler.emit_binding_access(

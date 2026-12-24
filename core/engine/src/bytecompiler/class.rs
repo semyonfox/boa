@@ -5,7 +5,10 @@ use crate::{
 };
 use boa_ast::{
     Expression,
-    expression::Identifier,
+    expression::{
+        Identifier,
+        access::{PropertyAccess, PropertyAccessField},
+    },
     function::{
         ClassDeclaration, ClassElement, ClassElementName, ClassExpression, FormalParameterList,
         FunctionExpression,
@@ -165,7 +168,7 @@ impl ByteCompiler<'_> {
         let prototype_register = self.register_allocator.alloc();
 
         if let Some(node) = class.super_ref {
-            self.compile_expr(node, &prototype_register);
+            self.compile_strict_expr(node, &prototype_register, strict);
             self.bytecode.emit_store_class_prototype(
                 prototype_register.variable(),
                 class_register.variable(),
@@ -269,7 +272,7 @@ impl ByteCompiler<'_> {
                     }
                     ClassElementName::PropertyName(PropertyName::Computed(name)) => {
                         let key = self.register_allocator.alloc();
-                        self.compile_expr(name, &key);
+                        self.compile_strict_expr(name, &key, strict);
                         self.bytecode
                             .emit_to_property_key(key.variable(), key.variable());
                         let method = self.method(m.into());
@@ -392,7 +395,7 @@ impl ByteCompiler<'_> {
                             );
                         }
                         PropertyName::Computed(expr) => {
-                            self.compile_expr(expr, &name);
+                            self.compile_strict_expr(expr, &name, strict);
                         }
                     }
                     let mut field_compiler = ByteCompiler::new(
@@ -494,7 +497,7 @@ impl ByteCompiler<'_> {
                         }
                         PropertyName::Computed(name) => {
                             let name_register = self.register_allocator.alloc();
-                            self.compile_expr(name, &name_register);
+                            self.compile_strict_expr(name, &name_register, strict);
                             self.bytecode.emit_to_property_key(
                                 name_register.variable(),
                                 name_register.variable(),
@@ -723,5 +726,33 @@ impl ByteCompiler<'_> {
 
         // NOTE: Reset strict mode to before class declaration/expression evaluation.
         self.code_block_flags.set(CodeBlockFlags::STRICT, strict);
+    }
+
+    /// Compiles a class heritage or a computed key, which are strict even if the code around
+    /// the class isn't.
+    fn compile_strict_expr(&mut self, expr: &Expression, dst: &Register, outer_strict: bool) {
+        let start = self.next_opcode_location().as_u32();
+        self.compile_expr(expr, dst);
+
+        if !outer_strict && !self.is_same_in_strict_mode(expr) {
+            let end = self.next_opcode_location().as_u32();
+            self.strict_ranges.push(start..end);
+        }
+    }
+
+    /// Common expressions like `Component`, `React.Component` or `Symbol.iterator`,
+    /// which don't need a strict range.
+    fn is_same_in_strict_mode(&self, mut expr: &Expression) -> bool {
+        while let Expression::PropertyAccess(PropertyAccess::Simple(access)) = expr.flatten()
+            && let PropertyAccessField::Const(_) = access.field()
+        {
+            expr = access.target();
+        }
+        match expr.flatten() {
+            Expression::Literal(_) => true,
+            // reading a deleted property of a `with` object only throws in strict code
+            Expression::Identifier(_) => !self.in_with,
+            _ => false,
+        }
     }
 }

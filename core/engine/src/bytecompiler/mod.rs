@@ -37,7 +37,7 @@ mod utils;
 use std::{
     borrow::{Borrow, BorrowMut},
     cell::{Cell, RefCell},
-    ops::{Deref, DerefMut},
+    ops::{Deref, DerefMut, Range},
 };
 
 use crate::{
@@ -583,6 +583,14 @@ pub struct ByteCompiler<'ctx> {
     /// Allocated lazily by the first `return` that passes through a `finally`.
     pending_return_slot: Option<u32>,
 
+    /// Register that holds the completion value of a script or eval while other code still runs.
+    ///
+    /// The accumulator can't hold it, as every call resets that.
+    completion_slot: Option<u32>,
+
+    /// The parts of this sloppy code that are strict.
+    strict_ranges: ThinVec<Range<u32>>,
+
     /// Used to handle exception throws that escape the async function types.
     ///
     /// Async functions and async generator functions, need to be closed and resolved.
@@ -710,6 +718,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             const_binding_cache: FxHashMap::default(),
             jump_info: Vec::new(),
             pending_return_slot: None,
+            completion_slot: None,
+            strict_ranges: ThinVec::new(),
             async_handler: None,
             json_parse,
             variable_scope,
@@ -762,6 +772,23 @@ impl<'ctx> ByteCompiler<'ctx> {
             let slot = self.register_allocator.alloc_persistent().index();
             self.pending_return_slot = Some(slot);
             slot
+        }
+    }
+
+    /// Sets the completion value of the script or eval.
+    pub(crate) fn emit_completion(&mut self, value: &Register) {
+        if let Some(slot) = self.completion_slot {
+            self.bytecode.emit_move(slot.into(), value.variable());
+        } else {
+            self.bytecode.emit_set_accumulator(value.variable());
+        }
+    }
+
+    /// Drops the completion value of code that ran before, like an earlier iteration of a loop or
+    /// the `try` block of a `catch`.
+    pub(crate) fn reset_completion(&mut self, use_expr: bool) {
+        if self.completion_slot.is_some() && (use_expr || self.jump_control_info_has_use_expr()) {
+            self.emit_completion(&CallFrame::undefined_register());
         }
     }
 
@@ -902,10 +929,10 @@ impl<'ctx> ByteCompiler<'ctx> {
                     let index = self.get_binding(&binding);
                     self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
                 }
-                Err(BindingLocatorError::MutateImmutable) => {
+                Err(BindingLocatorError::Silent) if !self.strict() => {}
+                Err(BindingLocatorError::MutateImmutable | BindingLocatorError::Silent) => {
                     self.emit_assign_to_immutable(name);
                 }
-                Err(BindingLocatorError::Silent) => {}
             },
         }
     }
@@ -1648,10 +1675,10 @@ impl<'ctx> ByteCompiler<'ctx> {
                             let index = self.get_binding(&binding);
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
                         }
-                        Err(BindingLocatorError::MutateImmutable) => {
+                        Err(BindingLocatorError::Silent) if !self.strict() => {}
+                        Err(BindingLocatorError::MutateImmutable | BindingLocatorError::Silent) => {
                             self.emit_assign_to_immutable(binding.locator().name().clone());
                         }
-                        Err(BindingLocatorError::Silent) => {}
                     }
                 } else {
                     self.emit_binding_access(BindingAccessOpcode::SetNameByLocator, &index, value);
@@ -1795,8 +1822,18 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             }
 
+            // only the list of a script or eval is not a block here
+            let is_root = use_expr && !block;
+            if is_root && needs_completion_slot(&list.statements()[use_expr_index..]) {
+                self.completion_slot = Some(self.register_allocator.alloc_persistent().index());
+            }
+
             for (i, item) in list.statements().iter().enumerate() {
                 self.compile_stmt_list_item(item, i == use_expr_index, block);
+            }
+
+            if is_root && let Some(slot) = self.completion_slot {
+                self.bytecode.emit_set_accumulator(slot.into());
             }
         } else {
             for item in list.statements() {
@@ -2845,7 +2882,13 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
         self.r#return(ReturnValueLocation::InAccumulator);
 
-        let final_bytecode_len = self.next_opcode_location();
+        if !self.strict_ranges.is_empty() {
+            self.code_block_flags |= CodeBlockFlags::HAS_STRICT_RANGES;
+            self.constants
+                .push(Constant::StrictRanges(self.strict_ranges));
+        }
+
+        let final_bytecode_len = self.bytecode.next_opcode_location();
 
         let register_count = self.register_allocator.finish();
 
@@ -2884,5 +2927,31 @@ impl<'ctx> ByteCompiler<'ctx> {
         object: &Register,
     ) {
         grow(|| self.compile_declaration_pattern_impl(pattern, def, object));
+    }
+}
+
+/// Can other code run after the value of a script or eval is known?
+///
+/// `items` starts with the statement that produces the value.
+fn needs_completion_slot(items: &[StatementListItem]) -> bool {
+    let Some((StatementListItem::Statement(first), rest)) = items.split_first() else {
+        return false;
+    };
+    match first.as_ref() {
+        Statement::Expression(_) => rest.iter().any(|item| match item {
+            StatementListItem::Statement(statement) => !matches!(**statement, Statement::Empty),
+            StatementListItem::Declaration(declaration) => matches!(
+                **declaration,
+                Declaration::Lexical(_) | Declaration::ClassDeclaration(_)
+            ),
+        }),
+        Statement::Empty
+        | Statement::Var(_)
+        | Statement::Debugger
+        | Statement::Throw(_)
+        | Statement::Return(_)
+        | Statement::Break(_)
+        | Statement::Continue(_) => false,
+        _ => true,
     }
 }

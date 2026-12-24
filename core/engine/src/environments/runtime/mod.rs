@@ -639,7 +639,7 @@ impl Context {
                     // `ReferenceError` in strict mode.
                     if obj.has_property(key.clone(), self)? {
                         obj.get(key, self).map(Some)
-                    } else if self.vm.frame().code_block.strict() {
+                    } else if self.vm.frame().strict() {
                         Err(JsNativeError::reference()
                             .with_message(format!(
                                 "{} is not defined",

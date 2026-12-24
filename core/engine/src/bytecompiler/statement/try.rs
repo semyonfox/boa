@@ -195,6 +195,7 @@ impl ByteCompiler<'_> {
             }
         }
 
+        self.reset_completion(use_expr);
         self.compile_catch_finally_block(catch.block(), use_expr);
 
         self.pop_declarative_scope(outer_scope);
@@ -212,10 +213,14 @@ impl ByteCompiler<'_> {
             saved
         });
         let value = self.register_allocator.alloc();
-        self.bytecode
-            .emit_set_register_from_accumulator(value.variable());
+        if let Some(slot) = self.completion_slot {
+            self.bytecode.emit_move(value.variable(), slot.into());
+        } else {
+            self.bytecode
+                .emit_set_register_from_accumulator(value.variable());
+        }
         self.compile_catch_finally_block(finally.block(), false);
-        self.bytecode.emit_set_accumulator(value.variable());
+        self.emit_completion(&value);
         self.register_allocator.dealloc(value);
         if let Some(saved) = slot_save {
             let slot = self
@@ -240,8 +245,7 @@ impl ByteCompiler<'_> {
             match statement {
                 StatementListItem::Statement(statement) => match statement.as_ref() {
                     Statement::Break(_) | Statement::Continue(_) => {
-                        self.bytecode
-                            .emit_set_accumulator(CallFrame::undefined_register().variable());
+                        self.emit_completion(&CallFrame::undefined_register());
                         break;
                     }
                     Statement::Block(block) => b = block,

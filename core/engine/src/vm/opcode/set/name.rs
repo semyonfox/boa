@@ -51,9 +51,9 @@ impl SetName {
         context: &mut Context,
     ) -> JsResult<()> {
         let value = context.vm.get_register(value.into()).clone();
-        let code_block = context.vm.frame().code_block();
-        let mut binding_locator = code_block.bindings[usize::from(index)].clone();
-        let strict = code_block.strict();
+        let frame = context.vm.frame();
+        let mut binding_locator = frame.code_block.bindings[usize::from(index)].clone();
+        let strict = frame.strict();
 
         context.find_runtime_binding(&mut binding_locator)?;
 
@@ -82,7 +82,7 @@ impl SetNameByLocator {
     #[inline(always)]
     pub(crate) fn operation(value: RegisterOperand, context: &mut Context) -> JsResult<()> {
         let frame = context.vm.frame_mut();
-        let strict = frame.code_block.strict();
+        let strict = frame.strict();
         let mut binding_locator = frame
             .binding_stack
             .pop()
@@ -111,7 +111,7 @@ impl Operation for SetNameByLocator {
 fn verify_initialized(locator: &BindingLocator, context: &mut Context) -> JsResult<()> {
     if !context.is_initialized_binding(locator)? {
         let key = locator.name();
-        let strict = context.vm.frame().code_block.strict();
+        let strict = context.vm.frame().strict();
 
         let message = match locator.scope() {
             BindingLocatorScope::GlobalObject if strict => Some(format!(

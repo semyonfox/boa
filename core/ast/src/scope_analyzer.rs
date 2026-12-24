@@ -335,6 +335,11 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut FunctionExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        if node.contains_direct_eval
+            && let Some(scope) = &node.name_scope
+        {
+            scope.escape_all_bindings();
+        }
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -347,6 +352,11 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut GeneratorExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        if node.contains_direct_eval
+            && let Some(scope) = &node.name_scope
+        {
+            scope.escape_all_bindings();
+        }
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -359,6 +369,11 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut AsyncFunctionExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        if node.contains_direct_eval
+            && let Some(scope) = &node.name_scope
+        {
+            scope.escape_all_bindings();
+        }
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -371,6 +386,11 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut AsyncGeneratorExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        if node.contains_direct_eval
+            && let Some(scope) = &node.name_scope
+        {
+            scope.escape_all_bindings();
+        }
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,

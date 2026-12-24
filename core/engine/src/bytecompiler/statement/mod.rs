@@ -2,7 +2,7 @@ use super::jump_control::{
     JumpControlInfo, JumpRecord, JumpRecordAction, JumpRecordKind, ReturnValueLocation,
 };
 use crate::{bytecompiler::ByteCompiler, vm::CallFrame};
-use boa_ast::{Statement, stack::grow};
+use boa_ast::{Statement, stack::grow, statement::LabelledItem};
 
 mod block;
 mod r#break;
@@ -21,6 +21,10 @@ impl ByteCompiler<'_> {
     }
 
     fn compile_stmt_impl(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
+        if always_has_value(node) {
+            self.reset_completion(use_expr);
+        }
+
         match node {
             Statement::Var(var) => self.compile_var_decl(var),
             Statement::If(node) => self.compile_if(node, use_expr),
@@ -47,15 +51,13 @@ impl ByteCompiler<'_> {
             }
             Statement::Continue(node) => {
                 if root_statement && (use_expr || self.jump_control_info_has_use_expr()) {
-                    self.bytecode
-                        .emit_set_accumulator(CallFrame::undefined_register().variable());
+                    self.emit_completion(&CallFrame::undefined_register());
                 }
                 self.compile_continue(*node, use_expr);
             }
             Statement::Break(node) => {
                 if root_statement && (use_expr || self.jump_control_info_has_use_expr()) {
-                    self.bytecode
-                        .emit_set_accumulator(CallFrame::undefined_register().variable());
+                    self.emit_completion(&CallFrame::undefined_register());
                 }
                 self.compile_break(*node, use_expr);
             }
@@ -126,7 +128,7 @@ impl ByteCompiler<'_> {
                 if use_expr {
                     let value = self.register_allocator.alloc();
                     self.compile_expr(expr, &value);
-                    self.bytecode.emit_set_accumulator(value.variable());
+                    self.emit_completion(&value);
                     self.register_allocator.dealloc(value);
                 } else {
                     self.compile_expr_for_side_effects(expr);
@@ -171,4 +173,26 @@ impl ByteCompiler<'_> {
         actions.reverse();
         actions
     }
+}
+
+/// Statements that complete with `undefined` if nothing in them has a value.
+fn always_has_value(node: &Statement) -> bool {
+    match node {
+        Statement::If(_) | Statement::Switch(_) | Statement::Try(_) | Statement::With(_) => true,
+        Statement::Labelled(labelled) => {
+            matches!(labelled.item(), LabelledItem::Statement(item) if is_loop(item))
+        }
+        node => is_loop(node),
+    }
+}
+
+const fn is_loop(node: &Statement) -> bool {
+    matches!(
+        node,
+        Statement::ForLoop(_)
+            | Statement::ForInLoop(_)
+            | Statement::ForOfLoop(_)
+            | Statement::WhileLoop(_)
+            | Statement::DoWhileLoop(_)
+    )
 }

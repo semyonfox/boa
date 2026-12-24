@@ -114,6 +114,26 @@ fn implicit_constructor_return_does_not_leak_completion_value_from_same_eval() {
     ]);
 }
 
+#[test]
+fn completion_value_survives_later_calls() {
+    run_test_actions([
+        TestAction::assert_eq("5; var r = (() => 1)()", 5),
+        TestAction::assert_eq("eval('5; let r = (() => 1)()')", 5),
+        TestAction::assert_eq("5; class C { static x = (() => 1)() }", 5),
+        TestAction::assert_eq("var n = 0; do { 5 } while ((() => n++ < 2)())", 5),
+        TestAction::assert_eq("try { 5 } finally { (() => 1)() }", 5),
+        // empty branches still reset it
+        TestAction::assert_eq(
+            "n = 0; do { if (n == 0) 5; else {} } while ((() => n++ < 2)())",
+            JsValue::undefined(),
+        ),
+        TestAction::assert_eq(
+            "try { { 5 } var x = (() => { throw 1 })() } catch {}",
+            JsValue::undefined(),
+        ),
+    ]);
+}
+
 /// Regression test for issue #4485.
 /// Checks that generator resumption via `g.next(f())` is not affected
 /// by resetting the accumulator in `push_frame`.
