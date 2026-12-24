@@ -51,6 +51,20 @@ impl ReadChar for UTF16Input<'_> {
 
         Ok(Some(self.handle_surrogate_pair(u1)))
     }
+
+    fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
+    where
+        F: Fn(u8) -> bool,
+    {
+        let rest = self.input.get(self.index..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .position(|&unit| !u8::try_from(unit).is_ok_and(|b| b.is_ascii() && pred(b)))
+            .unwrap_or(rest.len());
+
+        out.extend_from_slice(&rest[..len]);
+        self.index += len;
+    }
 }
 
 const SURROGATE_HIGH_START: u16 = 0xD800;

@@ -1,6 +1,9 @@
 //! Boa's lexing for ECMAScript private identifiers (#foo, #myvar, etc.).
 
-use crate::lexer::{Cursor, Error, Token, TokenKind, Tokenizer, identifier::Identifier};
+use crate::lexer::{
+    Cursor, Error, Token, TokenKind, Tokenizer,
+    identifier::{Identifier, name_as_str},
+};
 use crate::source::ReadChar;
 use boa_ast::PositionGroup;
 use boa_interner::Interner;
@@ -51,17 +54,19 @@ impl<R> Tokenizer<R> for PrivateIdentifier {
 
         match c {
             '\\' if cursor.peek_char()? == Some(0x0075 /* u */) => {
-                let (name, _) = Identifier::take_identifier_name(cursor, start_pos, c)?;
+                let mut name = Vec::new();
+                Identifier::take_identifier_name(cursor, start_pos, c, &mut name)?;
                 Ok(Token::new_by_position_group(
-                    TokenKind::PrivateIdentifier(interner.get_or_intern(name.as_str())),
+                    TokenKind::PrivateIdentifier(interner.get_or_intern(name_as_str(&name))),
                     start_pos,
                     cursor.pos_group(),
                 ))
             }
             _ if Identifier::is_identifier_start(c as u32) => {
-                let (name, _) = Identifier::take_identifier_name(cursor, start_pos, c)?;
+                let mut name = Vec::new();
+                Identifier::take_identifier_name(cursor, start_pos, c, &mut name)?;
                 Ok(Token::new_by_position_group(
-                    TokenKind::PrivateIdentifier(interner.get_or_intern(name.as_str())),
+                    TokenKind::PrivateIdentifier(interner.get_or_intern(name_as_str(&name))),
                     start_pos,
                     cursor.pos_group(),
                 ))

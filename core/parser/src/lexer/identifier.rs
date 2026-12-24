@@ -35,7 +35,10 @@ impl Identifier {
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
     pub(super) fn is_identifier_start(ch: u32) -> bool {
         const ID_START: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<IdStart>();
-        matches!(ch, 0x0024 /* $ */ | 0x005F /* _ */) || ID_START.contains32(ch)
+        if let Ok(ch @ 0..=0x7F) = u8::try_from(ch) {
+            return ch.is_ascii_alphabetic() || matches!(ch, b'$' | b'_');
+        }
+        ID_START.contains32(ch)
     }
 
     /// Checks if a character is `IdentifierPart` as per ECMAScript standards.
@@ -47,10 +50,25 @@ impl Identifier {
     fn is_identifier_part(ch: u32) -> bool {
         const ID_CONTINUE: CodePointSetDataBorrowed<'static> =
             CodePointSetData::new::<IdContinue>();
-        matches!(
-            ch,
-            0x0024 /* $ */ | 0x005F /* _ */ | 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */
-        ) || ID_CONTINUE.contains32(ch)
+        if let Ok(ch @ 0..=0x7F) = u8::try_from(ch) {
+            return Self::is_ascii_identifier_part(ch);
+        }
+        matches!(ch, 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */) || ID_CONTINUE.contains32(ch)
+    }
+
+    const fn is_ascii_identifier_part(b: u8) -> bool {
+        const TABLE: [bool; 256] = {
+            let mut table = [false; 256];
+            let mut b = 0;
+            while b < 128 {
+                #[allow(clippy::cast_possible_truncation)]
+                let c = b as u8;
+                table[b] = c.is_ascii_alphanumeric() || c == b'$' || c == b'_';
+                b += 1;
+            }
+            table
+        };
+        TABLE[b as usize]
     }
 }
 
@@ -64,8 +82,11 @@ impl<R> Tokenizer<R> for Identifier {
     where
         R: ReadChar,
     {
-        let (identifier_name, contains_escaped_chars) =
-            Self::take_identifier_name(cursor, start_pos, self.init)?;
+        let mut buffer = std::mem::take(&mut cursor.name_buffer);
+        buffer.clear();
+        let contains_escaped_chars =
+            Self::take_identifier_name(cursor, start_pos, self.init, &mut buffer)?;
+        let identifier_name = name_as_str(&buffer);
 
         let token_kind = match identifier_name.parse() {
             Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
@@ -79,10 +100,11 @@ impl<R> Tokenizer<R> for Identifier {
                 TokenKind::NullLiteral(ContainsEscapeSequence(contains_escaped_chars))
             }
             Err(_) => TokenKind::IdentifierName((
-                interner.get_or_intern(identifier_name.as_str()),
+                interner.get_or_intern(identifier_name),
                 ContainsEscapeSequence(contains_escaped_chars),
             )),
         };
+        cursor.name_buffer = buffer;
 
         Ok(Token::new_by_position_group(
             token_kind,
@@ -92,34 +114,47 @@ impl<R> Tokenizer<R> for Identifier {
     }
 }
 
+/// Gets the name that [`Identifier::take_identifier_name`] put in `name`.
+pub(super) fn name_as_str(name: &[u8]) -> &str {
+    std::str::from_utf8(name).expect("only whole characters are added")
+}
+
 impl Identifier {
+    /// Adds the name of the identifier to `name`, and returns if it had any escape sequence.
     pub(super) fn take_identifier_name<R>(
         cursor: &mut Cursor<R>,
         start_pos: PositionGroup,
         init: char,
-    ) -> Result<(String, bool), Error>
+        name: &mut Vec<u8>,
+    ) -> Result<bool, Error>
     where
         R: ReadChar,
     {
         let mut contains_escaped_chars = false;
-        let mut identifier_name = if init == '\\' && cursor.next_if(0x75 /* u */)? {
+        let init = if init == '\\' && cursor.next_if(0x75 /* u */)? {
             let ch = StringLiteral::take_unicode_escape_sequence(cursor, start_pos.position())?;
 
             if Self::is_identifier_start(ch) {
                 contains_escaped_chars = true;
-                String::from(
-                    char::try_from(ch)
-                        .expect("all identifier starts must be convertible to strings"),
-                )
+                char::try_from(ch).expect("all identifier starts must be convertible to strings")
             } else {
                 return Err(Error::syntax("invalid identifier start", start_pos));
             }
         } else {
             // The caller guarantees that `init` is a valid identifier start
-            String::from(init)
+            init
         };
+        name.extend_from_slice(init.encode_utf8(&mut [0; 4]).as_bytes());
 
         loop {
+            #[allow(clippy::cast_possible_truncation)]
+            name.extend(
+                cursor
+                    .take_ascii_while(Self::is_ascii_identifier_part)
+                    .iter()
+                    .map(|&unit| unit as u8),
+            );
+
             let ch = match cursor.peek_char()? {
                 Some(0x005C /* \ */) if cursor.peek_n(2)?[1] == Some(0x75) /* u */ => {
                     let pos = cursor.pos();
@@ -141,9 +176,10 @@ impl Identifier {
                 _ => break,
             };
 
-            identifier_name.push(char::try_from(ch).expect("checked character value"));
+            let ch = char::try_from(ch).expect("checked character value");
+            name.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
         }
 
-        Ok((identifier_name, contains_escaped_chars))
+        Ok(contains_escaped_chars)
     }
 }

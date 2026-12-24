@@ -143,6 +143,19 @@ pub trait ReadChar {
     ///
     /// Returns an error if the next input in the input is not a valid unicode code point.
     fn next_char(&mut self) -> io::Result<Option<u32>>;
+
+    /// Takes ASCII characters for as long as `pred` accepts them, adding them to `out`.
+    ///
+    /// This is only a shortcut for calling [`ReadChar::next_char`] in a loop. Implementations can
+    /// stop at any point, and never read more input, so taking nothing doesn't mean that the next
+    /// character isn't accepted.
+    fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
+    where
+        F: Fn(u8) -> bool,
+        Self: Sized,
+    {
+        let _ = (pred, out);
+    }
 }
 
 #[cfg(test)]

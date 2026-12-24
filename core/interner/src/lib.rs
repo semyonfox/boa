@@ -351,17 +351,24 @@ impl Interner {
         T: Into<JStrRef<'a>>,
     {
         let string = string.into();
-        Self::get_common(string).or_else(|| {
-            let index = match string {
-                JStrRef::Utf8(s) => self.utf8_interner.get(s.as_bytes()),
-                JStrRef::Utf16(s) => self.utf16_interner.get(s),
-            };
+
+        // Common strings are never interned dynamically, so the order of the lookups doesn't matter
+        // for the result, and hashing for the common strings is a lot slower. The empty string has
+        // to skip the dynamic lookup, because `get_or_intern` uses it as a marker.
+        let index = match string {
+            JStrRef::Utf8("") | JStrRef::Utf16([]) => None,
+            JStrRef::Utf8(s) => self.utf8_interner.get(s.as_bytes()),
+            JStrRef::Utf16(s) => self.utf16_interner.get(s),
+        };
+        if let Some(index) = index {
             // SAFETY:
             // `get_or_intern/get_or_intern_static` already have checks to avoid returning indices
             // that could cause overflows, meaning the indices returned by
             // `idx + 1 + COMMON_STRINGS_UTF8.len()` cannot cause overflows.
-            unsafe { index.map(|i| Sym::new_unchecked(i + 1 + COMMON_STRINGS_UTF8.len())) }
-        })
+            return Some(unsafe { Sym::new_unchecked(index + 1 + COMMON_STRINGS_UTF8.len()) });
+        }
+
+        Self::get_common(string)
     }
 
     /// Interns the given string.

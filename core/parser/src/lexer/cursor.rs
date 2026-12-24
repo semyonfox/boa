@@ -13,6 +13,10 @@ pub(super) struct Cursor<R> {
     strict: bool,
     peeked: [Option<u32>; 4],
     source_collector: SourceText,
+    /// Buffer to build identifier names in, kept to reuse its memory.
+    pub(super) name_buffer: Vec<u8>,
+    /// Buffer to build string values in, kept to reuse its memory.
+    pub(super) string_buffer: Vec<u16>,
 }
 
 impl<R> Cursor<R> {
@@ -84,6 +88,8 @@ impl<R: ReadChar> Cursor<R> {
             module: false,
             peeked: [None; 4],
             source_collector: SourceText::default(),
+            name_buffer: Vec::new(),
+            string_buffer: Vec::new(),
         }
     }
 
@@ -137,6 +143,30 @@ impl<R: ReadChar> Cursor<R> {
             }
             Some(_) | None => false,
         })
+    }
+
+    /// Takes ASCII characters for as long as `pred` accepts them, except for line terminators.
+    ///
+    /// This is a faster way to do part of the work of a [`Cursor::next_char`] loop. It can stop
+    /// at any point, so the caller still has to look at the next character.
+    #[inline]
+    pub(super) fn take_ascii_while<F>(&mut self, pred: F) -> &[u16]
+    where
+        F: Fn(u8) -> bool,
+    {
+        if self.peeked[0].is_some() {
+            return &[];
+        }
+
+        let iter = &mut self.iter;
+        let taken = self.source_collector.collect_with(|out| {
+            iter.take_ascii_while(|b| b != b'\n' && b != b'\r' && pred(b), out);
+        });
+
+        #[allow(clippy::cast_possible_truncation)]
+        let columns = taken.len() as u32;
+        self.pos = Position::new(self.pos.line_number(), self.pos.column_number() + columns);
+        taken
     }
 
     /// Fills the buffer with all bytes until the stop byte is found.

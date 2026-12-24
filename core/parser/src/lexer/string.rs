@@ -76,15 +76,20 @@ impl<R> Tokenizer<R> for StringLiteral {
     where
         R: ReadChar,
     {
-        let (lit, span, escape_sequence) = Self::take_string_characters(
+        let mut lit = std::mem::take(&mut cursor.string_buffer);
+        lit.clear();
+        let (span, escape_sequence) = Self::take_string_characters(
             cursor,
             start_pos.position(),
             self.terminator,
             cursor.strict(),
+            &mut lit,
         )?;
+        let sym = interner.get_or_intern(&lit[..]);
+        cursor.string_buffer = lit;
 
         Ok(Token::new(
-            TokenKind::string_literal(interner.get_or_intern(&lit[..]), escape_sequence),
+            TokenKind::string_literal(sym, escape_sequence),
             span,
             LinearSpan::new(start_pos.linear_position(), cursor.linear_pos()),
         ))
@@ -110,14 +115,16 @@ impl StringLiteral {
         start_pos: Position,
         terminator: StringTerminator,
         strict: bool,
-    ) -> Result<(Vec<u16>, Span, EscapeSequence), Error>
+        buf: &mut Vec<u16>,
+    ) -> Result<(Span, EscapeSequence), Error>
     where
         R: ReadChar,
     {
-        let mut buf = Vec::new();
         let mut escape_sequence = EscapeSequence::empty();
 
         loop {
+            buf.extend_from_slice(cursor.take_ascii_while(|b| !matches!(b, b'\'' | b'"' | b'\\')));
+
             let ch_start_pos = cursor.pos();
             let ch = cursor.next_char()?;
 
@@ -152,7 +159,7 @@ impl StringLiteral {
             }
         }
 
-        Ok((buf, Span::new(start_pos, cursor.pos()), escape_sequence))
+        Ok((Span::new(start_pos, cursor.pos()), escape_sequence))
     }
 
     pub(super) fn take_escape_sequence_or_line_continuation<R>(

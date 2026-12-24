@@ -190,6 +190,8 @@ impl<R> Tokenizer<R> for TemplateLiteral {
     {
         let mut buf = Vec::new();
         loop {
+            buf.extend_from_slice(cursor.take_ascii_while(|b| !matches!(b, b'`' | b'$' | b'\\')));
+
             let ch = cursor.next_char()?.ok_or_else(|| {
                 Error::from(io::Error::new(
                     ErrorKind::UnexpectedEof,

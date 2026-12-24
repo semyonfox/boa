@@ -1,26 +1,55 @@
 use super::ReadChar;
-use std::io::{self, Bytes, Read};
+use std::io::{self, ErrorKind, Read};
+
+/// How many bytes to ask the reader for at a time.
+const CHUNK_SIZE: usize = 1024;
 
 /// Input for UTF-8 encoded sources.
 #[derive(Debug)]
 pub struct UTF8Input<R> {
-    input: Bytes<R>,
+    input: R,
+    /// Bytes that were read from `input`, of which `chunk[pos..len]` are still to be used.
+    chunk: Box<[u8]>,
+    pos: usize,
+    len: usize,
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Creates a new `UTF8Input` from a UTF-8 encoded source.
     pub(crate) fn new(iter: R) -> Self {
         Self {
-            #[allow(clippy::unbuffered_bytes)]
-            input: iter.bytes(),
+            input: iter,
+            chunk: vec![0; CHUNK_SIZE].into_boxed_slice(),
+            pos: 0,
+            len: 0,
         }
     }
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Retrieves the next byte
+    #[inline]
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
-        self.input.next().transpose()
+        if self.pos == self.len {
+            self.fill()?;
+        }
+        let byte = self.chunk[..self.len].get(self.pos).copied();
+        self.pos += usize::from(byte.is_some());
+        Ok(byte)
+    }
+
+    /// Replaces the used up chunk with the next one, which is empty at the end of the input.
+    #[cold]
+    fn fill(&mut self) -> io::Result<()> {
+        self.pos = 0;
+        self.len = 0;
+        self.len = loop {
+            match self.input.read(&mut self.chunk) {
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                result => break result?,
+            }
+        };
+        Ok(())
     }
 }
 
@@ -54,6 +83,20 @@ impl<R: Read> ReadChar for UTF8Input<R> {
         }
 
         Ok(Some(ch))
+    }
+
+    fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
+    where
+        F: Fn(u8) -> bool,
+    {
+        let rest = &self.chunk[self.pos..self.len];
+        let len = rest
+            .iter()
+            .position(|&b| !(b.is_ascii() && pred(b)))
+            .unwrap_or(rest.len());
+
+        out.extend(rest[..len].iter().copied().map(u16::from));
+        self.pos += len;
     }
 }
 

@@ -199,12 +199,15 @@ impl<R> Lexer<R> {
             return Ok(());
         }
 
+        self.cursor.take_ascii_while(is_ascii_whitespace);
         while self.cursor.peek_char()?.is_some_and(is_whitespace) {
             let _next = self.cursor.next_char();
         }
 
         // -->
-        if self.cursor.peek_n(3)?[..3] == [Some(0x2D), Some(0x2D), Some(0x3E)] {
+        if self.cursor.peek_char()? == Some(0x2D)
+            && self.cursor.peek_n(3)?[..3] == [Some(0x2D), Some(0x2D), Some(0x3E)]
+        {
             let _next = self.cursor.next_char();
             let _next = self.cursor.next_char();
             let _next = self.cursor.next_char();
@@ -244,6 +247,7 @@ impl<R> Lexer<R> {
         // Ignore whitespace
         if is_whitespace(next_ch) {
             loop {
+                self.cursor.take_ascii_while(is_ascii_whitespace);
                 start = self.cursor.pos_group();
                 let Some(next) = self.cursor.next_char()? else {
                     return Ok(None);
@@ -329,6 +333,7 @@ impl<R> Lexer<R> {
                 #[cfg(feature = "annex-b")]
                 // <!--
                 '<' if !self.module()
+                    && self.cursor.peek_char()? == Some(0x21)
                     && self.cursor.peek_n(3)?[..3] == [Some(0x21), Some(0x2D), Some(0x2D)] =>
                 {
                     let _next = self.cursor.next_char();
@@ -344,12 +349,12 @@ impl<R> Lexer<R> {
                 '\\' if self.cursor.peek_char()? == Some(0x0075 /* u */) => {
                     Identifier::new(c).lex(&mut self.cursor, start, interner)
                 }
-                _ if Identifier::is_identifier_start(c as u32) => {
-                    Identifier::new(c).lex(&mut self.cursor, start, interner)
-                }
                 #[allow(clippy::cast_possible_truncation)]
                 _ if c.is_ascii_digit() => {
                     NumberLiteral::new(next_ch as u8).lex(&mut self.cursor, start, interner)
+                }
+                _ if Identifier::is_identifier_start(c as u32) => {
+                    Identifier::new(c).lex(&mut self.cursor, start, interner)
                 }
                 _ => {
                     let details = format!("unexpected '{c}'");
@@ -442,4 +447,9 @@ const fn is_whitespace(ch: u32) -> bool {
             // Unicode Space_Separator category (minus \u{0020} and \u{00A0} which are already stated above)
             0x1680 | 0x2000..=0x200A | 0x202F | 0x205F | 0x3000
     )
+}
+
+/// The part of [`is_whitespace`] that is worth skipping in bulk.
+const fn is_ascii_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
 }

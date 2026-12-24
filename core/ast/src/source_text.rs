@@ -62,6 +62,17 @@ impl SourceText {
         self.push(cu2);
     }
 
+    /// Lets `f` add code units to the end, and returns the ones it added.
+    #[inline]
+    pub fn collect_with<F>(&mut self, f: F) -> &[u16]
+    where
+        F: FnOnce(&mut Vec<u16>),
+    {
+        let start = self.source_text.len();
+        f(&mut self.source_text);
+        self.source_text.get(start..).unwrap_or_default()
+    }
+
     #[inline]
     fn push(&mut self, cp: u16) {
         self.source_text.push(cp);
