@@ -608,6 +608,9 @@ trait OrAbrupt<T> {
 impl<T> OrAbrupt<T> for ParseResult<Option<T>> {
     fn or_abrupt(self) -> ParseResult<T> {
         // not `ok_or`, which would build and drop an error for every token
-        self?.ok_or_else(|| Error::AbruptEnd)
+        let Some(value) = self? else {
+            return Err(Error::AbruptEnd);
+        };
+        Ok(value)
     }
 }

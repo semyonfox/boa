@@ -295,7 +295,7 @@ impl<R> Lexer<R> {
                         let mut number = NumberLiteral::new(b'.');
                         return fill(slot, number.lex(&mut self.cursor, start, interner));
                     }
-                    SpreadLiteral::new().lex(&mut self.cursor)?.into()
+                    SpreadLiteral::lex(&mut self.cursor)?.into()
                 }
                 '(' => Punctuator::OpenParen.into(),
                 ')' => Punctuator::CloseParen.into(),

@@ -46,7 +46,7 @@ impl<R: Read> UTF8Input<R> {
         self.len = loop {
             match self.input.read(&mut self.chunk) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                result => break result?,
+                result => break result?.min(self.chunk.len()),
             }
         };
         Ok(())

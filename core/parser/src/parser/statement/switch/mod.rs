@@ -166,6 +166,15 @@ where
                     let cond = Expression::new(true, self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
 
+                    // `var_declared_names` also finds the names declared by functions in here, so
+                    // the checks that use it can't be skipped
+                    if !matches!(
+                        cond,
+                        ast::Expression::Literal(_) | ast::Expression::Identifier(_)
+                    ) {
+                        cursor.tally_mut().vars += 1;
+                    }
+
                     cursor.expect(Punctuator::Colon, "switch case block", interner)?;
 
                     let (statement_list, _) = StatementList::new(

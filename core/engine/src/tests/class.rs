@@ -201,3 +201,26 @@ fn class_boolean_literal_getter_setter_names() {
         TestAction::assert_eq("c.false", 84),
     ]);
 }
+
+// the key of a method belongs to the function around the class
+#[test]
+fn class_method_key_uses_function_environment() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function F() {
+                class A { [new.target === F ? "yes" : "no"]() {} }
+                return A.prototype;
+            }
+            var parent = { key: "inherited" };
+            var child = {
+                __proto__: parent,
+                method() {
+                    class A { [super.key]() {} }
+                    return A.prototype;
+                },
+            };
+        "#}),
+        TestAction::assert("Object.hasOwn(new F(), 'yes')"),
+        TestAction::assert("Object.hasOwn(child.method(), 'inherited')"),
+    ]);
+}

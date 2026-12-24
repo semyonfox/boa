@@ -18,13 +18,8 @@ use boa_ast::Punctuator;
 pub(super) struct SpreadLiteral;
 
 impl SpreadLiteral {
-    /// Creates a new string literal lexer.
-    pub(super) const fn new() -> Self {
-        Self
-    }
-
     /// Takes the rest of the dots from the cursor.
-    pub(super) fn lex<R>(self, cursor: &mut Cursor<R>) -> Result<Punctuator, Error>
+    pub(super) fn lex<R>(cursor: &mut Cursor<R>) -> Result<Punctuator, Error>
     where
         R: ReadChar,
     {

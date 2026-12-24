@@ -6,6 +6,7 @@
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::print_stdout,
+    clippy::print_stderr,
     clippy::format_push_string
 )]
 

@@ -16,7 +16,7 @@ use crate::{
     function::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
-        ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
+        ClassElementName, ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
         FunctionExpression, GeneratorDeclaration, GeneratorExpression,
     },
     operations::{
@@ -55,6 +55,7 @@ where
         strict,
         eval,
         in_arrow: false,
+        super_or_new_target: false,
         scope: scope.clone(),
         scopes: CollectedScopes::default(),
         interner,
@@ -585,6 +586,8 @@ struct BindingCollectorVisitor<'interner> {
     scope: Scope,
     scopes: CollectedScopes,
     in_arrow: bool,
+    /// Has there been any `super` or `new.target` in the current function, or nested in it.
+    super_or_new_target: bool,
     interner: &'interner Interner,
 }
 
@@ -606,17 +609,17 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         &mut self,
         node: &'ast mut SuperPropertyAccess,
     ) -> ControlFlow<Self::BreakTy> {
-        self.scope.mark_super_or_new_target();
+        self.super_or_new_target = true;
         node.visit_with_mut(self)
     }
 
     fn visit_super_call_mut(&mut self, node: &'ast mut SuperCall) -> ControlFlow<Self::BreakTy> {
-        self.scope.mark_super_or_new_target();
+        self.super_or_new_target = true;
         node.visit_with_mut(self)
     }
 
     fn visit_new_target_mut(&mut self, _node: &'ast mut NewTarget) -> ControlFlow<Self::BreakTy> {
-        self.scope.mark_super_or_new_target();
+        self.super_or_new_target = true;
         ControlFlow::Continue(())
     }
 
@@ -869,6 +872,10 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     ) -> ControlFlow<Self::BreakTy> {
         match node {
             ClassElement::MethodDefinition(node) => {
+                // the key isn't visited, but it belongs to the function around the class
+                if let ClassElementName::PropertyName(name) = node.name() {
+                    self.super_or_new_target |= contains_super_or_new_target(name);
+                }
                 let strict = node.body.strict();
                 self.visit_function_like(
                     &mut node.body,
@@ -1286,6 +1293,7 @@ impl BindingCollectorVisitor<'_> {
 
         let mut params_scope = function_scopes.parameter_scope();
         let mut body_scope = function_scopes.body_scope();
+        let outer_super_or_new_target = std::mem::take(&mut self.super_or_new_target);
 
         std::mem::swap(&mut self.scope, &mut params_scope);
         self.visit_formal_parameter_list_mut(parameters)?;
@@ -1295,16 +1303,16 @@ impl BindingCollectorVisitor<'_> {
         self.visit_function_body_mut(body)?;
         std::mem::swap(&mut self.scope, &mut body_scope);
 
-        if !arrow
-            && function_scopes
-                .function_scope()
-                .may_contain_super_or_new_target()
-            && [ContainsSymbol::Super, ContainsSymbol::NewTarget]
-                .into_iter()
-                .any(|symbol| contains(&*parameters, symbol) || contains(&*body, symbol))
-        {
-            self.scopes.0[function_scope_index].1 = ScopeKind::Required;
+        if !arrow {
+            // walking every function again would be slow, so this only happens if it can matter
+            let contains =
+                || contains_super_or_new_target(parameters) || contains_super_or_new_target(body);
+            debug_assert!(self.super_or_new_target || !contains());
+            if self.super_or_new_target && contains() {
+                self.scopes.0[function_scope_index].1 = ScopeKind::Required;
+            }
         }
+        self.super_or_new_target |= outer_super_or_new_target;
 
         *scopes = function_scopes;
 
@@ -1312,6 +1320,10 @@ impl BindingCollectorVisitor<'_> {
 
         ControlFlow::Continue(())
     }
+}
+
+fn contains_super_or_new_target<N: VisitWith>(node: &N) -> bool {
+    contains(node, ContainsSymbol::Super) || contains(node, ContainsSymbol::NewTarget)
 }
 
 /// Which scopes need an environment at runtime.

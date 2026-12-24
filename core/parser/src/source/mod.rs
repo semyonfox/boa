@@ -112,6 +112,9 @@ impl<'path, R: Read> Source<'path, UTF8Input<R>> {
     /// #    Ok(())
     /// # }
     /// ```
+    ///
+    /// The reader is read in chunks, so it may be left past the point where parsing stopped if the
+    /// source has an error.
     pub fn from_reader(reader: R, path: Option<&'path Path>) -> Self {
         Self {
             reader: UTF8Input::new(reader),
