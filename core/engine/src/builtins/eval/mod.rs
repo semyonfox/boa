@@ -15,7 +15,7 @@ use crate::{
     bytecompiler::{ByteCompiler, Names, prepare_eval_declaration_instantiation},
     context::intrinsics::Intrinsics,
     environments::SavedEnvironments,
-    error::JsNativeError,
+    error::{JsNativeError, RuntimeLimitError},
     js_string,
     object::JsObject,
     realm::Realm,
@@ -26,6 +26,7 @@ use crate::{
 use boa_ast::{
     operations::{ContainsSymbol, contains, contains_arguments},
     scope::Scope,
+    stack::{TooDeep, descend},
 };
 use boa_gc::Gc;
 use boa_parser::{Parser, Source};
@@ -359,9 +360,11 @@ impl Eval {
                 context.vm.pop_frame();
             })?;
 
-        let record = context.run();
+        let record = descend(|| context.run());
         context.vm.pop_frame();
 
-        record.consume()
+        record
+            .map_err(|TooDeep| RuntimeLimitError::Recursion)?
+            .consume()
     }
 }

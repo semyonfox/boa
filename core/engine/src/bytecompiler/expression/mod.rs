@@ -421,7 +421,7 @@ impl ByteCompiler<'_> {
                 self.register_allocator.dealloc(this);
             }
             Expression::Parenthesized(parenthesized) => {
-                self.compile_expr(parenthesized.expression(), dst);
+                self.compile_expr(parenthesized.expression().flatten(), dst);
             }
         }
     }

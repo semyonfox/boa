@@ -452,3 +452,62 @@ fn test_dynamic_import_symbol_key() {
         PromiseState::Pending => panic!("Dynamic import is still pending"),
     }
 }
+
+// loading, linking, evaluating and settling a module all recurse once per import
+#[test]
+fn long_import_chain() {
+    const LENGTH: usize = 2000;
+
+    struct Chain(&'static str);
+    impl ModuleLoader for Chain {
+        fn load_imported_module(
+            self: Rc<Self>,
+            _referrer: Referrer,
+            request: boa_engine::module::ModuleRequest,
+            context: &RefCell<&mut Context>,
+        ) -> impl Future<Output = JsResult<Module>> {
+            let n: usize = request.specifier().to_std_string_escaped().parse().unwrap();
+            let source = if n == LENGTH {
+                self.0.to_owned()
+            } else {
+                format!("export * from '{}';", n + 1)
+            };
+            let source = Source::from_bytes(&source);
+            future::ready(Module::parse(source, None, &mut context.borrow_mut()))
+        }
+    }
+
+    let run = || {
+        for (last, fails) in [
+            ("export let x = 1;", false),
+            ("await 0; export let x = 1;", false),
+            ("await 0; throw 1; export let x;", true),
+        ] {
+            let context = &mut Context::builder()
+                .module_loader(Rc::new(Chain(last)))
+                .build()
+                .unwrap();
+            let source = Source::from_bytes("export { x } from '1';");
+            let module = Module::parse(source, None, context).unwrap();
+            // the second time all of the imports are already there
+            for _ in 0..2 {
+                let loaded = module.load(context);
+                context.run_jobs().unwrap();
+                assert!(matches!(loaded.state(), PromiseState::Fulfilled(_)));
+            }
+            module.link(context).unwrap();
+            let evaluated = module.evaluate(context).unwrap();
+            context.run_jobs().unwrap();
+            if fails {
+                assert_eq!(evaluated.state(), PromiseState::Rejected(1.into()));
+            } else {
+                assert!(matches!(evaluated.state(), PromiseState::Fulfilled(_)));
+                let x = module.namespace(context).get(js_string!("x"), context);
+                assert_eq!(x.unwrap(), 1.into());
+            }
+        }
+    };
+    // not enough for one of the steps on its own
+    let small = std::thread::Builder::new().stack_size(1 << 20);
+    small.spawn(run).unwrap().join().unwrap();
+}

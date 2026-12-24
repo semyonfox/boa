@@ -24,6 +24,7 @@ use crate::{
     value::JsValue,
     vm::{CallFrame, CallFrameFlags, CompletionRecord, GeneratorResumeKind, Stack},
 };
+use boa_ast::stack::grow;
 use boa_gc::{Finalize, Trace, custom_trace};
 
 use super::{BuiltInBuilder, IntrinsicObject};
@@ -119,7 +120,7 @@ impl GeneratorContext {
         }
         context.vm.stack.push(resume_kind);
 
-        let result = context.run();
+        let result = grow(|| context.run());
 
         std::mem::swap(&mut context.vm.stack, &mut self.stack);
         self.call_frame = context.vm.pop_frame();

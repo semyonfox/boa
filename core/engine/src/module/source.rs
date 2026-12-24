@@ -17,6 +17,7 @@ use boa_ast::{
         lexically_scoped_declarations, var_scoped_declarations,
     },
     scope::BindingLocator,
+    stack::grow,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
@@ -599,7 +600,7 @@ impl SourceTextModule {
                 if let Some(loaded) = loaded {
                     // 1. Let record be that Record.
                     // 2. Perform InnerModuleLoading(state, record.[[Module]]).
-                    loaded.inner_load(state, context);
+                    grow(|| loaded.inner_load(state, context));
                 } else {
                     //    ii. Else,
                     //       1. Perform HostLoadImportedModule(module, required, state.[[HostDefined]], state).
@@ -673,7 +674,9 @@ impl SourceTextModule {
 
             // b. Let starNames be requestedModule.GetExportedNames(exportStarSet).
             // c. For each element n of starNames, do
-            for n in requested_module.get_exported_names(export_star_set, interner) {
+            let star_names =
+                grow(|| requested_module.get_exported_names(export_star_set, interner));
+            for n in star_names {
                 // i. If SameValue(n, "default") is false, then
                 if n != js_str!("default") {
                     // 1. If exportedNames does not contain n, then
@@ -749,7 +752,7 @@ impl SourceTextModule {
                     //    2. Return importedModule.ResolveExport(e.[[ImportName]], resolveSet).
                     ReExportImportName::Name(name) => {
                         let name = name.to_js_string(interner);
-                        imported_module.resolve_export(&name, resolve_set, interner)
+                        grow(|| imported_module.resolve_export(&name, resolve_set, interner))
                     }
                 };
             }
@@ -772,7 +775,7 @@ impl SourceTextModule {
             let imported_module = self.loaded_modules.borrow()[e].clone();
             // b. Let resolution be importedModule.ResolveExport(exportName, resolveSet).
             let resolution =
-                match imported_module.resolve_export(export_name, resolve_set, interner) {
+                match grow(|| imported_module.resolve_export(export_name, resolve_set, interner)) {
                     // d. If resolution is not null, then
                     Ok(resolution) => resolution,
                     // c. If resolution is ambiguous, return ambiguous.
@@ -928,7 +931,7 @@ impl SourceTextModule {
             let required_module = self.loaded_modules.borrow()[required].clone();
 
             // b. Set index to ? InnerModuleLinking(requiredModule, stack, index).
-            index = required_module.inner_link(stack, index, context)?;
+            index = grow(|| required_module.inner_link(stack, index, context))?;
             // c. If requiredModule is a Cyclic Module Record, then
             if let ModuleKind::SourceText(required_module_src) = required_module.kind() {
                 // i. Assert: requiredModule.[[Status]] is one of linking, linked, evaluating-async, or evaluated.
@@ -1260,7 +1263,7 @@ impl SourceTextModule {
             // a. Let requiredModule be GetImportedModule(module, required).
             let required_module = self.loaded_modules.borrow()[required].clone();
             // b. Set index to ? InnerModuleEvaluation(requiredModule, stack, index).
-            index = required_module.inner_evaluate(stack, index, context)?;
+            index = grow(|| required_module.inner_evaluate(stack, index, context))?;
 
             // c. If requiredModule is a Cyclic Module Record, then
             if let ModuleKind::SourceText(required_module_src) = required_module.kind() {
@@ -1578,7 +1581,7 @@ impl SourceTextModule {
                 exec_list.insert(m.clone());
                 // 2. If m.[[HasTLA]] is false, perform GatherAvailableAncestors(m, execList).
                 if !has_tla {
-                    m_src.gather_available_ancestors(exec_list);
+                    grow(|| m_src.gather_available_ancestors(exec_list));
                 }
             }
         }
@@ -2257,7 +2260,7 @@ fn async_module_execution_rejected(
     // 10. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
     for m in std::mem::take(&mut *module_src.async_parent_modules.borrow_mut()) {
         // a. Perform AsyncModuleExecutionRejected(m, error).
-        async_module_execution_rejected(&m, error, context)?;
+        grow(|| async_module_execution_rejected(&m, error, context))?;
     }
     // 11. Return unused.
     Ok(())

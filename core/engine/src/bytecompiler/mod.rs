@@ -78,6 +78,7 @@ use boa_ast::{
     scope::{
         BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, NameRef, Scope,
     },
+    stack::grow,
 };
 use boa_gc::Gc;
 use boa_interner::{Interner, Sym};
@@ -1805,9 +1806,8 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     /// Compile an [`Expression`].
-    #[inline]
     pub(crate) fn compile_expr(&mut self, expr: &Expression, dst: &'_ Register) {
-        self.compile_expr_impl(expr, dst);
+        grow(|| self.compile_expr_impl(expr, dst));
     }
 
     /// Compile an expression purely for its side effects, discarding the result.
@@ -1815,7 +1815,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// This avoids allocating a register and emitting a store for the result
     /// when it's not needed (e.g., expression statements, for-loop updates).
     pub(crate) fn compile_expr_for_side_effects(&mut self, expr: &Expression) {
-        match expr {
+        match expr.flatten() {
             Expression::Call(call) => {
                 self.call(Callable::Call(call), CallResultDest::Discard);
             }
@@ -1827,10 +1827,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.compile_update(update, &tmp, true);
                 self.register_allocator.dealloc(tmp);
             }
-            Expression::Parenthesized(parenthesized) => {
-                self.compile_expr_for_side_effects(parenthesized.expression());
-            }
-            _ => {
+            expr => {
                 let tmp = self.register_allocator.alloc();
                 self.compile_expr(expr, &tmp);
                 self.register_allocator.dealloc(tmp);
@@ -1845,17 +1842,14 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// expressions resolving to a local or const-cached register, this pushes from
     /// that register directly, avoiding a `Move` into a temporary.
     pub(crate) fn compile_expr_to_stack(&mut self, expr: &Expression) {
-        match expr {
+        match expr.flatten() {
             Expression::Call(call) => {
-                self.call(Callable::Call(call), CallResultDest::Stack);
+                grow(|| self.call(Callable::Call(call), CallResultDest::Stack));
             }
             Expression::New(new) => {
-                self.call(Callable::New(new), CallResultDest::Stack);
+                grow(|| self.call(Callable::New(new), CallResultDest::Stack));
             }
-            Expression::Parenthesized(parenthesized) => {
-                self.compile_expr_to_stack(parenthesized.expression());
-            }
-            _ => {
+            expr => {
                 self.compile_expr_operand(expr, |this, op| {
                     this.bytecode.emit_push_from_register(op);
                 });
@@ -1995,7 +1989,9 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::PropertyAccess(access) => {
                 self.compile_access_preserve_this(access, this, value);
             }
-            Expression::Optional(opt) => self.compile_optional_preserve_this(opt, this, value),
+            Expression::Optional(opt) => {
+                grow(|| self.compile_optional_preserve_this(opt, this, value));
+            }
             expr => {
                 self.bytecode.emit_store_undefined(this.variable());
                 self.compile_expr(expr, value);
@@ -2497,7 +2493,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.register_allocator.dealloc(value);
                 }
             }
-            Declaration::ClassDeclaration(class) => self.compile_class(class.as_ref().into(), None),
+            Declaration::ClassDeclaration(class) => {
+                grow(|| self.compile_class(class.as_ref().into(), None));
+            }
             Declaration::Lexical(lexical) => self.compile_lexical_decl(lexical),
             _ => {}
         }
@@ -2530,24 +2528,26 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         let spanned_source_text = SpannedSourceText::new(self.source_text(), linear_span);
 
-        let code = FunctionCompiler::new(spanned_source_text)
-            .name(name)
-            .generator(generator)
-            .r#async(r#async)
-            .strict(self.strict())
-            .arrow(arrow)
-            .in_with(self.in_with)
-            .name_scope(name_scope.cloned())
-            .source_path(self.source_path.clone())
-            .compile(
-                parameters,
-                body,
-                self.variable_scope.clone(),
-                self.lexical_scope.clone(),
-                scopes,
-                function.contains_direct_eval,
-                self.names,
-            );
+        let code = grow(|| {
+            FunctionCompiler::new(spanned_source_text)
+                .name(name)
+                .generator(generator)
+                .r#async(r#async)
+                .strict(self.strict())
+                .arrow(arrow)
+                .in_with(self.in_with)
+                .name_scope(name_scope.cloned())
+                .source_path(self.source_path.clone())
+                .compile(
+                    parameters,
+                    body,
+                    self.variable_scope.clone(),
+                    self.lexical_scope.clone(),
+                    scopes,
+                    function.contains_direct_eval,
+                    self.names,
+                )
+        });
 
         self.push_function_to_constants(code)
     }
@@ -2883,6 +2883,6 @@ impl<'ctx> ByteCompiler<'ctx> {
         def: BindingOpcode,
         object: &Register,
     ) {
-        self.compile_declaration_pattern_impl(pattern, def, object);
+        grow(|| self.compile_declaration_pattern_impl(pattern, def, object));
     }
 }
