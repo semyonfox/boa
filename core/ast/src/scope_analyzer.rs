@@ -580,6 +580,7 @@ impl BindingEscapeAnalyzer<'_> {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct BindingCollectorVisitor<'interner> {
     strict: bool,
     eval: bool,
