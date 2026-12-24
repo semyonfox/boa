@@ -163,12 +163,31 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         scope: &Scope,
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
-        self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        let (mut ast, source) = self.parse_script_without_scope_analysis(interner)?;
         if let Err(reason) = ast.analyze_scope(scope, interner) {
             return Err(Error::scope_analysis(reason));
         }
         Ok((ast, source))
+    }
+
+    /// Parse the full input as a [ECMAScript Script][spec] into the boa AST representation with source text,
+    /// without analyzing the scopes of the result.
+    ///
+    /// The returned `Script` cannot be compiled until its scopes are analyzed with
+    /// [`boa_ast::Script::analyze_scope`]. [`Parser::parse_script_with_source`] does both steps
+    /// at once; this method exists to allow running them separately, e.g. to time each step.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error, including invalid reads of the bytes being parsed.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#prod-Script
+    pub fn parse_script_without_scope_analysis(
+        &mut self,
+        interner: &mut Interner,
+    ) -> ParseResult<ScriptParseOutput> {
+        self.cursor.set_goal(InputElement::HashbangOrRegExp);
+        ScriptParser::new(false).parse(&mut self.cursor, interner)
     }
 
     /// Parse the full input as an [ECMAScript Module][spec] into the boa AST representation without source text.

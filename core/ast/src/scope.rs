@@ -4,9 +4,12 @@
 
 use bitflags::bitflags;
 use boa_string::JsString;
+use indexmap::IndexMap;
+use rustc_hash::FxHasher;
 use std::{
     cell::{Cell, RefCell},
     fmt::Debug,
+    hash::BuildHasherDefault,
     rc::Rc,
 };
 
@@ -41,10 +44,12 @@ impl BindingFlags {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Binding {
-    name: JsString,
     index: u32,
     flags: BindingFlags,
 }
+
+/// The bindings of a scope, in declaration order, indexed by name.
+type Bindings = IndexMap<JsString, Binding, BuildHasherDefault<FxHasher>>;
 
 impl Binding {
     fn is_mutable(&self) -> bool {
@@ -101,7 +106,7 @@ pub(crate) struct Inner {
     unique_id: u32,
     outer: Option<Scope>,
     index: Cell<u32>,
-    bindings: RefCell<Vec<Binding>>,
+    bindings: RefCell<Bindings>,
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
@@ -149,13 +154,13 @@ impl Scope {
         self.inner
             .bindings
             .borrow()
-            .iter()
+            .values()
             .all(|binding| !binding.escapes())
     }
 
     /// Marks all bindings in this scope as escaping.
     pub fn escape_all_bindings(&self) {
-        for binding in self.inner.bindings.borrow_mut().iter_mut() {
+        for binding in self.inner.bindings.borrow_mut().values_mut() {
             binding.flags.insert(BindingFlags::ESCAPES);
         }
     }
@@ -172,22 +177,21 @@ impl Scope {
         self.inner
             .bindings
             .borrow()
-            .iter()
-            .find(|b| &b.name == name)
+            .get(name)
             .is_some_and(Binding::is_lex)
     }
 
     /// Check if the scope has a binding with the given name.
     #[must_use]
     pub fn has_binding(&self, name: &JsString) -> bool {
-        self.inner.bindings.borrow().iter().any(|b| &b.name == name)
+        self.inner.bindings.borrow().contains_key(name)
     }
 
     /// Get the binding locator for a binding with the given name.
     /// Fall back to the global scope if the binding is not found.
     #[must_use]
     pub fn get_identifier_reference(&self, name: JsString) -> IdentifierReference {
-        if let Some(binding) = self.inner.bindings.borrow().iter().find(|b| b.name == name) {
+        if let Some(binding) = self.inner.bindings.borrow().get(&name) {
             IdentifierReference::new(
                 BindingLocator::declarative(
                     name,
@@ -219,7 +223,7 @@ impl Scope {
         self.inner
             .bindings
             .borrow()
-            .iter()
+            .values()
             .filter(|binding| binding.escapes())
             .count() as u32
     }
@@ -228,7 +232,7 @@ impl Scope {
     pub(crate) fn reorder_binding_indices(&self) {
         let mut bindings = self.inner.bindings.borrow_mut();
         let mut index = 0;
-        for binding in bindings.iter_mut() {
+        for binding in bindings.values_mut() {
             if !binding.escapes() {
                 binding.index = 0;
                 continue;
@@ -268,13 +272,7 @@ impl Scope {
     /// or `None` if the binding is not found in this or any outer scope.
     #[must_use]
     pub fn is_binding_mutable(&self, name: &JsString) -> Option<bool> {
-        if let Some(binding) = self
-            .inner
-            .bindings
-            .borrow()
-            .iter()
-            .find(|b| &b.name == name)
-        {
+        if let Some(binding) = self.inner.bindings.borrow().get(name) {
             Some(binding.is_mutable())
         } else if let Some(outer) = &self.inner.outer {
             outer.is_binding_mutable(name)
@@ -286,41 +284,31 @@ impl Scope {
     /// Get the locator for a binding name.
     #[must_use]
     pub fn get_binding(&self, name: &JsString) -> Option<BindingLocator> {
-        self.inner
-            .bindings
-            .borrow()
-            .iter()
-            .find(|b| &b.name == name)
-            .map(|binding| {
-                BindingLocator::declarative(
-                    name.clone(),
-                    self.inner.index.get(),
-                    binding.index,
-                    self.inner.unique_id,
-                )
-            })
+        self.inner.bindings.borrow().get(name).map(|binding| {
+            BindingLocator::declarative(
+                name.clone(),
+                self.inner.index.get(),
+                binding.index,
+                self.inner.unique_id,
+            )
+        })
     }
 
     /// Get the locator for a binding name.
     #[must_use]
     pub fn get_binding_reference(&self, name: &JsString) -> Option<IdentifierReference> {
-        self.inner
-            .bindings
-            .borrow()
-            .iter()
-            .find(|b| &b.name == name)
-            .map(|binding| {
-                IdentifierReference::new(
-                    BindingLocator::declarative(
-                        name.clone(),
-                        self.inner.index.get(),
-                        binding.index,
-                        self.inner.unique_id,
-                    ),
-                    binding.is_lex(),
-                    binding.escapes(),
-                )
-            })
+        self.inner.bindings.borrow().get(name).map(|binding| {
+            IdentifierReference::new(
+                BindingLocator::declarative(
+                    name.clone(),
+                    self.inner.index.get(),
+                    binding.index,
+                    self.inner.unique_id,
+                ),
+                binding.is_lex(),
+                binding.escapes(),
+            )
+        })
     }
 
     /// Simulate a binding access.
@@ -331,13 +319,7 @@ impl Scope {
         let mut crossed_function_border = false;
         let mut current = self;
         loop {
-            if let Some(binding) = current
-                .inner
-                .bindings
-                .borrow_mut()
-                .iter_mut()
-                .find(|b| &b.name == name)
-            {
+            if let Some(binding) = current.inner.bindings.borrow_mut().get_mut(name) {
                 binding.flags.insert(BindingFlags::ACCESSED);
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
@@ -382,7 +364,7 @@ impl Scope {
     pub fn create_mutable_binding(&self, name: JsString, function_scope: bool) -> BindingLocator {
         let mut bindings = self.inner.bindings.borrow_mut();
         let binding_index = bindings.len() as u32;
-        if let Some(binding) = bindings.iter().find(|b| b.name == name) {
+        if let Some(binding) = bindings.get(&name) {
             return BindingLocator::declarative(
                 name,
                 self.inner.index.get(),
@@ -393,11 +375,13 @@ impl Scope {
         let mut flags = BindingFlags::MUTABLE;
         flags.set(BindingFlags::LEX, !function_scope);
         flags.set(BindingFlags::ESCAPES, self.is_global());
-        bindings.push(Binding {
-            name: name.clone(),
-            index: binding_index,
-            flags,
-        });
+        bindings.insert(
+            name.clone(),
+            Binding {
+                index: binding_index,
+                flags,
+            },
+        );
         BindingLocator::declarative(
             name,
             self.inner.index.get(),
@@ -410,18 +394,20 @@ impl Scope {
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn create_immutable_binding(&self, name: JsString, strict: bool) {
         let mut bindings = self.inner.bindings.borrow_mut();
-        if bindings.iter().any(|b| b.name == name) {
+        if bindings.contains_key(&name) {
             return;
         }
         let binding_index = bindings.len() as u32;
         let mut flags = BindingFlags::LEX;
         flags.set(BindingFlags::STRICT, strict);
         flags.set(BindingFlags::ESCAPES, self.is_global());
-        bindings.push(Binding {
+        bindings.insert(
             name,
-            index: binding_index,
-            flags,
-        });
+            Binding {
+                index: binding_index,
+                flags,
+            },
+        );
     }
 
     /// Return the binding locator for a mutable binding.
@@ -432,34 +418,32 @@ impl Scope {
         &self,
         name: JsString,
     ) -> Result<IdentifierReference, BindingLocatorError> {
-        Ok(
-            match self.inner.bindings.borrow().iter().find(|b| b.name == name) {
-                Some(binding) if binding.is_mutable() => IdentifierReference::new(
-                    BindingLocator::declarative(
-                        name,
-                        self.inner.index.get(),
-                        binding.index,
-                        self.inner.unique_id,
-                    ),
-                    binding.is_lex(),
-                    binding.escapes(),
+        Ok(match self.inner.bindings.borrow().get(&name) {
+            Some(binding) if binding.is_mutable() => IdentifierReference::new(
+                BindingLocator::declarative(
+                    name,
+                    self.inner.index.get(),
+                    binding.index,
+                    self.inner.unique_id,
                 ),
-                Some(binding) if binding.is_strict() => {
-                    return Err(BindingLocatorError::MutateImmutable);
-                }
-                Some(_) => return Err(BindingLocatorError::Silent),
-                None => self.inner.outer.as_ref().map_or_else(
-                    || {
-                        Ok(IdentifierReference::new(
-                            BindingLocator::global(name.clone()),
-                            false,
-                            true,
-                        ))
-                    },
-                    |outer| outer.set_mutable_binding(name.clone()),
-                )?,
-            },
-        )
+                binding.is_lex(),
+                binding.escapes(),
+            ),
+            Some(binding) if binding.is_strict() => {
+                return Err(BindingLocatorError::MutateImmutable);
+            }
+            Some(_) => return Err(BindingLocatorError::Silent),
+            None => self.inner.outer.as_ref().map_or_else(
+                || {
+                    Ok(IdentifierReference::new(
+                        BindingLocator::global(name.clone()),
+                        false,
+                        true,
+                    ))
+                },
+                |outer| outer.set_mutable_binding(name.clone()),
+            )?,
+        })
     }
 
     #[cfg(feature = "annex-b")]
@@ -484,34 +468,32 @@ impl Scope {
             );
         }
 
-        Ok(
-            match self.inner.bindings.borrow().iter().find(|b| b.name == name) {
-                Some(binding) if binding.is_mutable() => IdentifierReference::new(
-                    BindingLocator::declarative(
-                        name,
-                        self.inner.index.get(),
-                        binding.index,
-                        self.inner.unique_id,
-                    ),
-                    binding.is_lex(),
-                    binding.escapes(),
+        Ok(match self.inner.bindings.borrow().get(&name) {
+            Some(binding) if binding.is_mutable() => IdentifierReference::new(
+                BindingLocator::declarative(
+                    name,
+                    self.inner.index.get(),
+                    binding.index,
+                    self.inner.unique_id,
                 ),
-                Some(binding) if binding.is_strict() => {
-                    return Err(BindingLocatorError::MutateImmutable);
-                }
-                Some(_) => return Err(BindingLocatorError::Silent),
-                None => self.inner.outer.as_ref().map_or_else(
-                    || {
-                        Ok(IdentifierReference::new(
-                            BindingLocator::global(name.clone()),
-                            false,
-                            true,
-                        ))
-                    },
-                    |outer| outer.set_mutable_binding_var(name.clone()),
-                )?,
-            },
-        )
+                binding.is_lex(),
+                binding.escapes(),
+            ),
+            Some(binding) if binding.is_strict() => {
+                return Err(BindingLocatorError::MutateImmutable);
+            }
+            Some(_) => return Err(BindingLocatorError::Silent),
+            None => self.inner.outer.as_ref().map_or_else(
+                || {
+                    Ok(IdentifierReference::new(
+                        BindingLocator::global(name.clone()),
+                        false,
+                        true,
+                    ))
+                },
+                |outer| outer.set_mutable_binding_var(name.clone()),
+            )?,
+        })
     }
 
     /// Gets the outer scope of this scope.
@@ -734,8 +716,7 @@ impl FunctionScopes {
             .bindings
             .borrow()
             .first()
-            .as_ref()
-            .is_some_and(|b| b.name == "arguments" && b.is_accessed())
+            .is_some_and(|(name, b)| *name == "arguments" && b.is_accessed())
         {
             return true;
         }
@@ -746,8 +727,7 @@ impl FunctionScopes {
                 .bindings
                 .borrow()
                 .first()
-                .as_ref()
-                .is_some_and(|b| b.name == "arguments" && b.is_accessed())
+                .is_some_and(|(name, b)| *name == "arguments" && b.is_accessed())
         {
             return true;
         }
@@ -841,5 +821,64 @@ impl<'a> arbitrary::Arbitrary<'a> for FunctionScopes {
             mapped_arguments_object: false,
             requires_function_scope: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scope;
+    use boa_string::JsString;
+
+    #[test]
+    fn bindings_keep_declaration_order() {
+        let scope = Scope::new(Scope::new_global(), true);
+        let names: Vec<JsString> = (0..100).map(|i| JsString::from(format!("v{i}"))).collect();
+
+        for name in &names {
+            drop(scope.create_mutable_binding(name.clone(), true));
+        }
+        assert_eq!(scope.num_bindings(), 100);
+
+        for (i, name) in names.iter().enumerate() {
+            assert!(scope.has_binding(name));
+            let locator = scope.get_binding(name).expect("binding must exist");
+            assert_eq!(
+                locator.binding_index(),
+                u32::try_from(i).expect("small index")
+            );
+        }
+
+        // Declaring an existing name returns the existing binding.
+        let locator = scope.create_mutable_binding(names[3].clone(), true);
+        assert_eq!(locator.binding_index(), 3);
+        assert_eq!(scope.num_bindings(), 100);
+
+        assert!(!scope.has_binding(&JsString::from("missing")));
+        assert!(scope.get_binding(&JsString::from("missing")).is_none());
+    }
+
+    #[test]
+    fn access_marks_escaping_bindings() {
+        let function = Scope::new(Scope::new_global(), true);
+        let block = Scope::new(function.clone(), false);
+        let inner_function = Scope::new(block.clone(), true);
+
+        drop(function.create_mutable_binding(JsString::from("local"), true));
+        drop(function.create_mutable_binding(JsString::from("captured"), true));
+
+        block.access_binding(&JsString::from("local"), false);
+        inner_function.access_binding(&JsString::from("captured"), false);
+
+        assert!(!function.all_bindings_local());
+        assert_eq!(function.num_bindings_non_local(), 1);
+
+        let local = function
+            .get_binding_reference(&JsString::from("local"))
+            .expect("binding must exist");
+        assert!(local.local());
+        let captured = function
+            .get_binding_reference(&JsString::from("captured"))
+            .expect("binding must exist");
+        assert!(!captured.local());
     }
 }

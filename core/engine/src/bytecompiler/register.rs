@@ -1,5 +1,5 @@
 use crate::vm::opcode::RegisterOperand;
-use std::mem::forget;
+use std::{collections::BTreeSet, mem::forget};
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy)]
@@ -79,21 +79,23 @@ impl Drop for Register {
 #[derive(Debug, Default)]
 pub(crate) struct RegisterAllocator {
     registers: Vec<RegisterEntry>,
+    /// Indices of the registers that are not in use.
+    ///
+    /// Kept sorted so that the lowest free register is always reused first.
+    free: BTreeSet<u32>,
 }
 
 impl RegisterAllocator {
     pub(crate) fn alloc(&mut self) -> Register {
-        if let Some((i, register)) = self
-            .registers
-            .iter_mut()
-            .enumerate()
-            .find(|(_, reg)| !reg.flags.is_used())
-        {
+        if let Some(i) = self.free.pop_first() {
+            let register = &mut self.registers[i as usize];
+
+            assert!(!register.flags.is_used());
             assert!(!register.flags.is_persistent());
 
             register.flags |= RegisterFlags::USED;
             return Register {
-                index: i as u32,
+                index: i,
                 flags: register.flags,
             };
         }
@@ -133,6 +135,7 @@ impl RegisterAllocator {
             "Cannot deallocate unused variable"
         );
         register.flags.set(RegisterFlags::USED, false);
+        self.free.insert(reg.index);
 
         // NOTE: We should not drop it since, dropping it used to detect bugs.
         forget(reg);

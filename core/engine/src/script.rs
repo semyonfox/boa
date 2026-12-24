@@ -47,7 +47,12 @@ impl std::fmt::Debug for Script {
 #[allow(variant_size_differences)]
 #[derive(Trace, Debug, Finalize)]
 enum ScriptPhase {
-    Ast(#[unsafe_ignore_trace] boa_ast::Script),
+    Ast {
+        #[unsafe_ignore_trace]
+        code: boa_ast::Script,
+        /// Whether the scopes of `code` have been analyzed.
+        analyzed: bool,
+    },
     Codeblock(Gc<CodeBlock>),
 }
 
@@ -83,10 +88,30 @@ impl Script {
 
     /// Abstract operation [`ParseScript ( sourceText, realm, hostDefined )`][spec].
     ///
-    /// Parses the provided `src` as an ECMAScript script, returning an error if parsing fails.
+    /// Parses the provided `src` as an ECMAScript script and analyzes its scopes, returning an
+    /// error if any of the two steps fails.
+    ///
+    /// This is equivalent to calling [`Script::parse_without_scope_analysis`] followed by
+    /// [`Script::analyze_scope`].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-parse-script
     pub fn parse<R: ReadChar>(
+        src: Source<'_, R>,
+        realm: Option<Realm>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        let script = Self::parse_without_scope_analysis(src, realm, context)?;
+        script.analyze_scope(context)?;
+        Ok(script)
+    }
+
+    /// Parses the provided `src` as an ECMAScript script, returning an error if parsing fails.
+    ///
+    /// Unlike [`Script::parse`], this doesn't analyze the scopes of the script. The analysis runs
+    /// on the first call to [`Script::analyze_scope`], [`Script::codeblock`] or
+    /// [`Script::evaluate`], so this only matters for callers that want to run the parsing and
+    /// the scope analysis phases separately, e.g. to time each of them.
+    pub fn parse_without_scope_analysis<R: ReadChar>(
         src: Source<'_, R>,
         realm: Option<Realm>,
         context: &mut Context,
@@ -97,18 +122,17 @@ impl Script {
         if context.is_strict() {
             parser.set_strict();
         }
-        let scope = context.realm().scope().clone();
-        let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
-        if !context.optimizer_options().is_empty() {
-            context.optimize_statement_list(code.statements_mut());
-        }
+        let (code, source) = parser.parse_script_without_scope_analysis(context.interner_mut())?;
 
         let source_text = SourceText::new(source);
 
         Ok(Self {
             inner: Gc::new(Inner {
                 realm: realm.unwrap_or_else(|| context.realm().clone()),
-                phase: GcRefCell::new(ScriptPhase::Ast(code)),
+                phase: GcRefCell::new(ScriptPhase::Ast {
+                    code,
+                    analyzed: false,
+                }),
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
@@ -117,15 +141,41 @@ impl Script {
         })
     }
 
+    /// Analyzes the scopes of this script, returning an error if the analysis fails.
+    ///
+    /// This is a no-op if the scopes have already been analyzed, which is always the case for
+    /// scripts created with [`Script::parse`].
+    pub fn analyze_scope(&self, context: &mut Context) -> JsResult<()> {
+        let mut phase = self.inner.phase.borrow_mut();
+        let ScriptPhase::Ast { code, analyzed } = &mut *phase else {
+            return Ok(());
+        };
+        if *analyzed {
+            return Ok(());
+        }
+
+        code.analyze_scope(context.realm().scope(), context.interner())
+            .map_err(|err| boa_parser::Error::ScopeAnalysis { err })?;
+        *analyzed = true;
+
+        if !context.optimizer_options().is_empty() {
+            context.optimize_statement_list(code.statements_mut());
+        }
+
+        Ok(())
+    }
+
     /// Compiles the codeblock of this script.
     ///
     /// This is a no-op if this has been called previously.
     pub fn codeblock(&self, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
+        self.analyze_scope(context)?;
+
         let cb = {
             let phase = self.inner.phase.borrow();
             let source = match &*phase {
                 ScriptPhase::Codeblock(codeblock) => return Ok(codeblock.clone()),
-                ScriptPhase::Ast(source) => source,
+                ScriptPhase::Ast { code, .. } => code,
             };
 
             let mut annex_b_function_names = Vec::new();
@@ -251,5 +301,59 @@ impl Script {
 
     pub(super) fn get_source(&self) -> SourceText {
         self.inner.source_text.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Script;
+    use crate::{Context, JsNativeErrorKind, JsValue, Source};
+
+    #[test]
+    fn scope_analysis_as_a_separate_phase() {
+        let context = &mut Context::default();
+        let script = Script::parse_without_scope_analysis(
+            Source::from_bytes("let a = 1; function f() { return a + 1; } f()"),
+            None,
+            context,
+        )
+        .unwrap();
+
+        script.analyze_scope(context).unwrap();
+        // Analyzing again is a no-op.
+        script.analyze_scope(context).unwrap();
+
+        assert_eq!(script.evaluate(context).unwrap(), JsValue::from(2));
+    }
+
+    #[test]
+    fn scope_analysis_runs_before_compilation() {
+        let context = &mut Context::default();
+        let script = Script::parse_without_scope_analysis(
+            Source::from_bytes("let b = 40; b + 2"),
+            None,
+            context,
+        )
+        .unwrap();
+
+        assert_eq!(script.evaluate(context).unwrap(), JsValue::from(42));
+    }
+
+    #[test]
+    fn scope_analysis_errors() {
+        let context = &mut Context::default();
+        context.eval(Source::from_bytes("let c = 1;")).unwrap();
+
+        let script =
+            Script::parse_without_scope_analysis(Source::from_bytes("let c = 2;"), None, context)
+                .unwrap();
+        let error = script.analyze_scope(context).unwrap_err();
+        let error = error.try_native(context).unwrap();
+
+        assert_eq!(error.kind(), &JsNativeErrorKind::Syntax);
+        assert_eq!(
+            error.message(),
+            "invalid scope analysis: duplicate lexical declaration"
+        );
     }
 }
