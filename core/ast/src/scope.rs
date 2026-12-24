@@ -22,6 +22,7 @@ bitflags! {
         const STRICT   = 1 << 2;
         const ESCAPES  = 1 << 3;
         const ACCESSED = 1 << 4;
+        const IMPORT   = 1 << 5;
     }
 }
 
@@ -40,6 +41,9 @@ impl BindingFlags {
     }
     fn is_accessed(self) -> bool {
         self.contains(BindingFlags::ACCESSED)
+    }
+    fn is_import(self) -> bool {
+        self.contains(BindingFlags::IMPORT)
     }
 }
 
@@ -164,6 +168,9 @@ impl Binding {
     }
     fn is_accessed(&self) -> bool {
         self.flags.is_accessed()
+    }
+    fn is_import(&self) -> bool {
+        self.flags.is_import()
     }
 }
 
@@ -414,6 +421,15 @@ impl Scope {
             .find_map(|scope| Some(scope.inner.bindings.borrow().get(&name)?.is_mutable()))
     }
 
+    /// Check if the given name refers to an import of a module.
+    #[must_use]
+    pub fn is_import_binding<'a>(&self, name: impl Into<NameRef<'a>>) -> bool {
+        let name = name.into();
+        self.chain()
+            .find_map(|scope| Some(scope.inner.bindings.borrow().get(&name)?.is_import()))
+            .unwrap_or(false)
+    }
+
     /// Get the locator for a binding name.
     #[must_use]
     pub fn get_binding<'a>(&self, name: impl Into<NameRef<'a>>) -> Option<BindingLocator> {
@@ -515,6 +531,19 @@ impl Scope {
             flags.set(BindingFlags::STRICT, strict);
             flags.set(BindingFlags::ESCAPES, self.is_global());
             entry.insert(Binding { index, flags });
+        }
+    }
+
+    /// Create an immutable binding for an import of a module.
+    pub(crate) fn create_import_binding(&self, name: &JsString) {
+        self.create_immutable_binding(name.clone(), true);
+        if let Some(binding) = self
+            .inner
+            .bindings
+            .borrow_mut()
+            .get_mut(&NameRef::from(name))
+        {
+            binding.flags.insert(BindingFlags::IMPORT);
         }
     }
 

@@ -1866,7 +1866,7 @@ fn function_declaration_instantiation(
 fn module_instantiation(module: &Module, env: &Scope, interner: &Interner) {
     for entry in module.items().import_entries() {
         let local_name = entry.local_name().to_js_string(interner);
-        env.create_immutable_binding(local_name, true);
+        env.create_import_binding(&local_name);
     }
     let var_declarations = var_scoped_declarations(module);
     let mut declared_var_names = FxHashSet::default();

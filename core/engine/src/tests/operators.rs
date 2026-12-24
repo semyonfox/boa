@@ -1,4 +1,4 @@
-use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, JsValue, TestAction, js_string, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
 
@@ -743,6 +743,65 @@ fn lexical_binding_assignment_in_tdz() {
                 assignClass();
             "#},
             1,
+        ),
+    ]);
+}
+
+#[test]
+fn const_assignment_in_tdz() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function error(f) {
+                try { f(); } catch (e) { return e.name; }
+                return "none";
+            }
+        "#}),
+        TestAction::assert_native_error(
+            "a = 1; const a = 2;",
+            JsNativeErrorKind::Reference,
+            "a is not defined",
+        ),
+        TestAction::assert_native_error(
+            "(() => { b = 1; })(); const b = 2;",
+            JsNativeErrorKind::Reference,
+            "b is not defined",
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                [
+                    () => { x = 1; const x = 2; },
+                    () => { [x] = [1]; const x = 2; },
+                    () => { for (x of [1]); const x = 2; },
+                    () => { for (x in { a: 1 }); const x = 2; },
+                    () => { (() => { x = 1; })(); const x = 2; },
+                    () => { eval("x = 1"); const x = 2; },
+                    () => { (class x { [x = 1]() {} }); },
+                    () => { (class x { [(() => { x = 1; })()]() {} }); },
+                ].map(error).join();
+            "#},
+            js_string!(["ReferenceError"; 8].join(",")),
+        ),
+        // the right-hand side still runs first
+        TestAction::assert_eq(
+            indoc! {r#"
+                let seen = 0;
+                error(() => { x = seen++; const x = 2; }) + seen
+                    + error(() => { x = null.y; const x = 2; });
+            "#},
+            js_str!("ReferenceError1TypeError"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                [
+                    () => { const x = 2; x = 1; },
+                    () => { const x = 2; [x] = [1]; },
+                    () => { const x = 2; for (x of [1]); },
+                    () => { const x = 2; (() => { x = 1; })(); },
+                    () => { (class x { static { x = 1; } }); },
+                    () => { (function x() { x = 1; })(); },
+                ].map(error).join();
+            "#},
+            js_str!("TypeError,TypeError,TypeError,TypeError,TypeError,none"),
         ),
     ]);
 }

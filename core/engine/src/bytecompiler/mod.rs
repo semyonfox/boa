@@ -885,8 +885,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, value);
                 }
                 Err(BindingLocatorError::MutateImmutable) => {
-                    let index = self.get_or_insert_string(name);
-                    self.bytecode.emit_throw_mutate_immutable(index.into());
+                    self.emit_assign_to_immutable(name);
                 }
                 Err(BindingLocatorError::Silent) => {}
             },
@@ -903,12 +902,29 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
                 }
                 Err(BindingLocatorError::MutateImmutable) => {
-                    let index = self.get_or_insert_string(name);
-                    self.bytecode.emit_throw_mutate_immutable(index.into());
+                    self.emit_assign_to_immutable(name);
                 }
                 Err(BindingLocatorError::Silent) => {}
             },
         }
+    }
+
+    /// Throws a `ReferenceError` if the binding is uninitialized, and a `TypeError` otherwise.
+    ///
+    /// Compound assignments don't need this, as they have already read the binding.
+    fn emit_assign_to_immutable(&mut self, name: JsString) {
+        // imports always count as initialized here, even if their module didn't run yet
+        if !self.lexical_scope.is_import_binding(&name) {
+            // reading the binding does the check
+            let binding = self.lexical_scope.get_identifier_reference(&name);
+            let index = self.get_binding(&binding);
+            let value = self.register_allocator.alloc();
+            self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
+            self.register_allocator.dealloc(value);
+        }
+
+        let index = self.get_or_insert_string(name);
+        self.bytecode.emit_throw_mutate_immutable(index.into());
     }
 
     fn next_opcode_location(&mut self) -> Address {
@@ -1632,8 +1648,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(binding.locator().name().clone());
-                            self.bytecode.emit_throw_mutate_immutable(index.into());
+                            self.emit_assign_to_immutable(binding.locator().name().clone());
                         }
                         Err(BindingLocatorError::Silent) => {}
                     }

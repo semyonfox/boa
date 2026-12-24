@@ -364,8 +364,7 @@ impl ByteCompiler<'_> {
                             );
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(ident);
-                            self.bytecode.emit_throw_mutate_immutable(index.into());
+                            self.emit_assign_to_immutable(ident);
                         }
                         Err(BindingLocatorError::Silent) => {}
                     }
