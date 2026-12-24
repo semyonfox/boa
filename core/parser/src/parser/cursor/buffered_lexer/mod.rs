@@ -123,6 +123,10 @@ where
         self.lexer.set_module(module);
     }
 
+    pub(super) const fn has_private_identifiers(&self) -> bool {
+        self.lexer.has_private_identifiers()
+    }
+
     /// Fills the peeking buffer with the next token.
     ///
     /// It will not fill two line terminators one after the other.

@@ -126,8 +126,9 @@ where
                             ));
                         }
                         TokenKind::IdentifierName((Sym::TARGET, ContainsEscapeSequence(false))) => {
-                            NewTarget::new(Span::new(new_token_span.start(), token.span().end()))
-                                .into()
+                            let span = Span::new(new_token_span.start(), token.span().end());
+                            cursor.tally_mut().new_targets += 1;
+                            NewTarget::new(span).into()
                         }
                         _ => {
                             return Err(Error::general(
@@ -198,6 +199,7 @@ where
                                 ));
                             }
                         };
+                        cursor.tally_mut().supers += 1;
                         ast::Expression::PropertyAccess(field.into()).into()
                     }
                     TokenKind::Punctuator(Punctuator::OpenBracket) => {
@@ -206,6 +208,7 @@ where
                         let token_span = cursor
                             .expect(Punctuator::CloseBracket, "super property", interner)?
                             .span();
+                        cursor.tally_mut().supers += 1;
 
                         ast::Expression::PropertyAccess(
                             SuperPropertyAccess::new(

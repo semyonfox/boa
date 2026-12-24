@@ -52,6 +52,7 @@ where
     type Output = AsyncGeneratorExpressionNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         let token = cursor.expect(
             (Keyword::Async, false),
             "async function expression",
@@ -183,7 +184,7 @@ where
             Span::new(function_span_start, function_span_end),
         );
 
-        if contains(&function, ContainsSymbol::Super) {
+        if cursor.tally().supers != tally.supers && contains(&function, ContainsSymbol::Super) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid super usage".into(),
                 params_start_position,

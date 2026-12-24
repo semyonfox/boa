@@ -18,6 +18,22 @@ pub(super) enum SemicolonResult<'s> {
     NotFound(&'s Token),
 }
 
+/// How many of some rarely used syntax nodes have been parsed so far.
+///
+/// Several early errors ask whether a subtree contains one of these. If the tally didn't change
+/// while the subtree was parsed the answer is no, which saves walking it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Tally {
+    /// `{ a = 1 }`, only valid if it is later reinterpreted as a pattern.
+    pub(super) cover_initialized_names: u32,
+    /// `super.a`, `super[a]` and `super()`.
+    pub(super) supers: u32,
+    /// `super()`.
+    pub(super) super_calls: u32,
+    /// `new.target`.
+    pub(super) new_targets: u32,
+}
+
 /// Token cursor.
 ///
 /// This internal structure gives basic testable operations to the parser.
@@ -37,6 +53,8 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    tally: Tally,
 }
 
 impl<R> Cursor<R>
@@ -51,6 +69,7 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            tally: Tally::default(),
         }
     }
 
@@ -172,6 +191,21 @@ where
         let count = u64::from(self.tagged_templates_count);
 
         (count << 32) | identifier
+    }
+
+    /// Gets the number of rarely used nodes parsed so far.
+    pub(super) const fn tally(&self) -> Tally {
+        self.tally
+    }
+
+    /// Gets mutable access to the tally, to record a new node.
+    pub(super) fn tally_mut(&mut self) -> &mut Tally {
+        &mut self.tally
+    }
+
+    /// Returns `true` if the lexer has read any private identifier.
+    pub(super) const fn has_private_identifiers(&self) -> bool {
+        self.buffered_lexer.has_private_identifiers()
     }
 
     /// Returns an error if the next token is not of kind `kind`.

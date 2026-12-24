@@ -173,6 +173,7 @@ where
     type Output = PropertyDefinitionNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         match cursor.peek(1, interner).or_abrupt()?.kind() {
             TokenKind::Punctuator(Punctuator::CloseBlock | Punctuator::Comma) => {
                 let ident = IdentifierReference::new(self.allow_yield, self.allow_await)
@@ -230,7 +231,9 @@ where
                     };
 
                     // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-                    if has_direct_super_new(&params, &body) {
+                    if cursor.tally().super_calls != tally.super_calls
+                        && has_direct_super_new(&params, &body)
+                    {
                         return Err(Error::lex(LexError::Syntax(
                             "invalid super call usage".into(),
                             position,
@@ -258,7 +261,9 @@ where
                 };
 
                 // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-                if has_direct_super_new(&params, &body) {
+                if cursor.tally().super_calls != tally.super_calls
+                    && has_direct_super_new(&params, &body)
+                {
                     return Err(Error::lex(LexError::Syntax(
                         "invalid super call usage".into(),
                         position,
@@ -294,7 +299,9 @@ where
             };
 
             // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-            if has_direct_super_new(&params, &body) {
+            if cursor.tally().super_calls != tally.super_calls
+                && has_direct_super_new(&params, &body)
+            {
                 return Err(Error::lex(LexError::Syntax(
                     "invalid super call usage".into(),
                     position,
@@ -369,7 +376,9 @@ where
                     .parse(cursor, interner)?;
 
                 // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-                if has_direct_super_new(&FormalParameterList::default(), &body) {
+                if cursor.tally().super_calls != tally.super_calls
+                    && has_direct_super_new(&FormalParameterList::default(), &body)
+                {
                     return Err(Error::lex(LexError::Syntax(
                         "invalid super call usage".into(),
                         position,
@@ -448,7 +457,9 @@ where
                 )?;
 
                 // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-                if has_direct_super_new(&params, &body) {
+                if cursor.tally().super_calls != tally.super_calls
+                    && has_direct_super_new(&params, &body)
+                {
                     return Err(Error::lex(LexError::Syntax(
                         "invalid super call usage".into(),
                         params_start_position,
@@ -513,7 +524,9 @@ where
                 )?;
 
                 // Early Error: It is a Syntax Error if HasDirectSuper of MethodDefinition is true.
-                if has_direct_super_new(&params, &body) {
+                if cursor.tally().super_calls != tally.super_calls
+                    && has_direct_super_new(&params, &body)
+                {
                     return Err(Error::lex(LexError::Syntax(
                         "invalid super call usage".into(),
                         params_start_position,
@@ -739,6 +752,7 @@ where
     type Output = (ClassElementNameNode, FormalParameterList, FunctionBodyAst);
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         cursor.expect(Punctuator::Mul, "generator method definition", interner)?;
 
         let class_element_name =
@@ -780,7 +794,7 @@ where
         )?;
 
         // Early Error: It is a Syntax Error if HasDirectSuper of AsyncMethod is true.
-        if has_direct_super_new(&params, &body) {
+        if cursor.tally().super_calls != tally.super_calls && has_direct_super_new(&params, &body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid super call usage".into(),
                 body_start,
@@ -824,6 +838,7 @@ where
     type Output = (ClassElementNameNode, FormalParameterList, FunctionBodyAst);
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         cursor.expect(
             Punctuator::Mul,
             "async generator method definition",
@@ -879,7 +894,7 @@ where
         )?;
 
         // Early Error: It is a Syntax Error if HasDirectSuper of AsyncMethod is true.
-        if has_direct_super_new(&params, &body) {
+        if cursor.tally().super_calls != tally.super_calls && has_direct_super_new(&params, &body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid super call usage".into(),
                 body_start,
@@ -923,6 +938,7 @@ where
     type Output = (ClassElementNameNode, FormalParameterList, FunctionBodyAst);
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         let class_element_name =
             ClassElementName::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
 
@@ -954,7 +970,7 @@ where
         )?;
 
         // Early Error: It is a Syntax Error if HasDirectSuper of AsyncMethod is true.
-        if has_direct_super_new(&params, &body) {
+        if cursor.tally().super_calls != tally.super_calls && has_direct_super_new(&params, &body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid super call usage".into(),
                 body_start,
@@ -1005,6 +1021,8 @@ where
 
         let expr = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
+
+        cursor.tally_mut().cover_initialized_names += 1;
 
         Ok(PropertyDefinitionNode::CoverInitializedName(ident, expr))
     }

@@ -480,6 +480,8 @@ where
                 .start()
         };
 
+        let tally = cursor.tally();
+
         let (body, end) = StatementList::new(
             self.allow_yield,
             self.allow_await,
@@ -497,7 +499,9 @@ where
             )));
         }
 
-        if contains_invalid_object_literal(&body) {
+        if cursor.tally().cover_initialized_names != tally.cover_initialized_names
+            && contains_invalid_object_literal(&body)
+        {
             return Err(Error::lex(LexError::Syntax(
                 "invalid object literal in function statement list".into(),
                 Position::new(1, 1),

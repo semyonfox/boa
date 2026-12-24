@@ -67,6 +67,7 @@ trait Tokenizer<R> {
 pub struct Lexer<R> {
     cursor: Cursor<R>,
     goal_symbol: InputElement,
+    has_private_identifiers: bool,
 }
 
 impl<R> Lexer<R> {
@@ -78,6 +79,11 @@ impl<R> Lexer<R> {
     /// Gets the goal symbol the lexer is currently using.
     pub(crate) const fn get_goal(&self) -> InputElement {
         self.goal_symbol
+    }
+
+    /// Returns `true` if a private identifier has been read.
+    pub(super) const fn has_private_identifiers(&self) -> bool {
+        self.has_private_identifiers
     }
 
     /// Returns if strict mode is currently active.
@@ -108,6 +114,7 @@ impl<R> Lexer<R> {
         Self {
             cursor: Cursor::new(reader),
             goal_symbol: InputElement::default(),
+            has_private_identifiers: false,
         }
     }
 
@@ -314,7 +321,10 @@ impl<R> Lexer<R> {
                     start,
                     self.cursor.pos_group(),
                 )),
-                '#' => PrivateIdentifier::new().lex(&mut self.cursor, start, interner),
+                '#' => {
+                    self.has_private_identifiers = true;
+                    PrivateIdentifier::new().lex(&mut self.cursor, start, interner)
+                }
                 '/' => self.lex_slash_token(start, interner, false),
                 #[cfg(feature = "annex-b")]
                 // <!--

@@ -414,13 +414,13 @@ where
             // It is a Syntax Error if StatementList Contains super unless the source text containing super is eval
             // code that is being processed by a direct eval.
             // Additional early error rules for super within direct eval are defined in 19.2.1.1.
-            if contains(&body, ContainsSymbol::Super) {
+            if cursor.tally().supers != 0 && contains(&body, ContainsSymbol::Super) {
                 return Err(Error::general("invalid super usage", Position::new(1, 1)));
             }
             // It is a Syntax Error if StatementList Contains NewTarget unless the source text containing NewTarget
             // is eval code that is being processed by a direct eval.
             // Additional early error rules for NewTarget in direct eval are defined in 19.2.1.1.
-            if contains(&body, ContainsSymbol::NewTarget) {
+            if cursor.tally().new_targets != 0 && contains(&body, ContainsSymbol::NewTarget) {
                 return Err(Error::general(
                     "invalid new.target usage",
                     Position::new(1, 1),
@@ -430,7 +430,8 @@ where
             // It is a Syntax Error if AllPrivateIdentifiersValid of StatementList with
             // argument « » is false unless the source text containing ScriptBody is
             // eval code that is being processed by a direct eval.
-            if !all_private_identifiers_valid(&body, Vec::new()) {
+            if cursor.has_private_identifiers() && !all_private_identifiers_valid(&body, Vec::new())
+            {
                 return Err(Error::general(
                     "invalid private identifier usage",
                     Position::new(1, 1),
@@ -445,7 +446,7 @@ where
             )));
         }
 
-        if contains_invalid_object_literal(&body) {
+        if cursor.tally().cover_initialized_names != 0 && contains_invalid_object_literal(&body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid object literal in script statement list".into(),
                 Position::new(1, 1),
@@ -535,7 +536,7 @@ where
         }
 
         // It is a Syntax Error if ModuleItemList Contains super.
-        if contains(&module, ContainsSymbol::Super) {
+        if cursor.tally().supers != 0 && contains(&module, ContainsSymbol::Super) {
             return Err(Error::general(
                 "module cannot contain `super` on the top-level",
                 Position::new(1, 1),
@@ -543,7 +544,7 @@ where
         }
 
         // It is a Syntax Error if ModuleItemList Contains NewTarget.
-        if contains(&module, ContainsSymbol::NewTarget) {
+        if cursor.tally().new_targets != 0 && contains(&module, ContainsSymbol::NewTarget) {
             return Err(Error::general(
                 "module cannot contain `new.target` on the top-level",
                 Position::new(1, 1),
@@ -561,7 +562,7 @@ where
         })?;
 
         // It is a Syntax Error if AllPrivateIdentifiersValid of ModuleItemList with argument « » is false.
-        if !all_private_identifiers_valid(&module, Vec::new()) {
+        if cursor.has_private_identifiers() && !all_private_identifiers_valid(&module, Vec::new()) {
             return Err(Error::general(
                 "invalid private identifier usage",
                 Position::new(1, 1),

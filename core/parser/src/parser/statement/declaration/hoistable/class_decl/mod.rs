@@ -195,6 +195,7 @@ where
 
             if super_ref.is_none()
                 && let Some(constructor) = &constructor
+                && cursor.tally().super_calls != 0
                 && contains(constructor, ContainsSymbol::SuperCall)
             {
                 return Err(Error::lex(LexError::Syntax(
@@ -303,6 +304,7 @@ where
         let strict = cursor.strict();
         cursor.set_strict(false);
         loop {
+            let tally = cursor.tally();
             let token = cursor.peek(0, interner).or_abrupt()?;
             let position = token.span().start();
             let (parsed_constructor, element) = match token.kind() {
@@ -322,11 +324,13 @@ where
             let Some(element) = element else {
                 continue;
             };
+            let has_super_call = cursor.tally().super_calls != tally.super_calls;
 
             match &element {
                 function::ClassElement::MethodDefinition(m) => {
                     // It is a Syntax Error if PropName of MethodDefinition is not "constructor" and HasDirectSuper of MethodDefinition is true.
                     if let ClassElementName::PropertyName(name) = m.name()
+                        && has_super_call
                         && contains(name, ContainsSymbol::SuperCall)
                     {
                         return Err(Error::lex(LexError::Syntax(
@@ -334,8 +338,9 @@ where
                             position,
                         )));
                     }
-                    if contains(m.parameters(), ContainsSymbol::SuperCall)
-                        || contains(m.body(), ContainsSymbol::SuperCall)
+                    if has_super_call
+                        && (contains(m.parameters(), ContainsSymbol::SuperCall)
+                            || contains(m.body(), ContainsSymbol::SuperCall))
                     {
                         return Err(Error::lex(LexError::Syntax(
                             "invalid super call usage".into(),
@@ -428,6 +433,7 @@ where
                 }
                 function::ClassElement::PrivateFieldDefinition(field) => {
                     if let Some(node) = field.initializer()
+                        && has_super_call
                         && contains(node, ContainsSymbol::SuperCall)
                     {
                         return Err(Error::lex(LexError::Syntax(
@@ -447,6 +453,7 @@ where
                 }
                 function::ClassElement::PrivateStaticFieldDefinition(field) => {
                     if let Some(node) = field.initializer()
+                        && has_super_call
                         && contains(node, ContainsSymbol::SuperCall)
                     {
                         return Err(Error::lex(LexError::Syntax(
@@ -467,6 +474,7 @@ where
                 function::ClassElement::FieldDefinition(field)
                 | function::ClassElement::StaticFieldDefinition(field) => {
                     if let Some(field) = field.initializer()
+                        && has_super_call
                         && contains(field, ContainsSymbol::SuperCall)
                     {
                         return Err(Error::lex(LexError::Syntax(

@@ -960,6 +960,7 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let mut list = Vec::new();
         while cursor.peek(0, interner)?.is_some() {
+            let tally = cursor.tally();
             let item = ModuleItem.parse(cursor, interner)?;
 
             if let Err(error) = check_labels(&item) {
@@ -969,7 +970,9 @@ where
                 )));
             }
 
-            if contains_invalid_object_literal(&item) {
+            if cursor.tally().cover_initialized_names != tally.cover_initialized_names
+                && contains_invalid_object_literal(&item)
+            {
                 return Err(Error::lex(LexError::Syntax(
                     "invalid object literal in module item list".into(),
                     Position::new(1, 1),
@@ -982,7 +985,7 @@ where
         let list = list.into();
 
         // It is a Syntax Error if AllPrivateIdentifiersValid of ModuleItemList with argument « » is false.
-        if !all_private_identifiers_valid(&list, Vec::new()) {
+        if cursor.has_private_identifiers() && !all_private_identifiers_valid(&list, Vec::new()) {
             return Err(Error::general(
                 "invalid private identifier usage",
                 Position::new(1, 1),

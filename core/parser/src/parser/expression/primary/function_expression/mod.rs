@@ -53,6 +53,7 @@ where
     type Output = FunctionExpressionNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let tally = cursor.tally();
         let token = cursor.expect((Keyword::Function, false), "generator expression", interner)?;
         let start_linear_span = token.linear_span();
         let function_token_span_start = token.span().start();
@@ -146,7 +147,7 @@ where
             Span::new(function_token_span_start, body_span_end),
         );
 
-        if contains(&function, ContainsSymbol::Super) {
+        if cursor.tally().supers != tally.supers && contains(&function, ContainsSymbol::Super) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid super usage".into(),
                 params_start_position,

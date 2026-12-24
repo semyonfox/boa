@@ -156,6 +156,9 @@ where
                 cursor.advance(interner);
                 let (args, args_span) =
                     Arguments::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
+                let tally = cursor.tally_mut();
+                tally.supers += 1;
+                tally.super_calls += 1;
                 SuperCall::new(args, Span::new(start, args_span.end())).into()
             } else if let Some(start) = is_keyword_call(Keyword::Import, cursor, interner)? {
                 // Plain `import(...)` call

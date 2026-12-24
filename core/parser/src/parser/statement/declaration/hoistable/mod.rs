@@ -156,6 +156,7 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
     cursor: &mut Cursor<R>,
     interner: &mut Interner,
 ) -> ParseResult<(Identifier, FormalParameterList, ast::function::FunctionBody)> {
+    let tally = cursor.tally();
     let token = cursor.peek(0, interner).or_abrupt()?;
     let name_span = token.span();
     let name = match token.kind() {
@@ -239,7 +240,9 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
     // It is a Syntax Error if FunctionBody Contains SuperProperty is true.
     // It is a Syntax Error if FormalParameters Contains SuperCall is true.
     // It is a Syntax Error if FunctionBody Contains SuperCall is true.
-    if contains(&body, ContainsSymbol::Super) || contains(&params, ContainsSymbol::Super) {
+    if cursor.tally().supers != tally.supers
+        && (contains(&body, ContainsSymbol::Super) || contains(&params, ContainsSymbol::Super))
+    {
         return Err(Error::lex(LexError::Syntax(
             "invalid super usage".into(),
             params_start_position,
