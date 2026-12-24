@@ -1,6 +1,6 @@
 use crate::{
     JsString, SpannedSourceText,
-    builtins::function::ThisMode,
+    builtins::function::{ThisMode, arguments::MappedArguments},
     bytecompiler::ByteCompiler,
     js_string,
     vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
@@ -222,8 +222,14 @@ impl FunctionCompiler {
             compiler.compile_statement_list(body.statement_list(), false, false);
         }
 
-        compiler.params = parameters.clone();
-        compiler.parameter_scope = scopes.parameter_scope();
+        compiler.parameter_length = parameters.as_ref().len() as u32;
+        if compiler.emitted_mapped_arguments_object_opcode {
+            compiler.mapped_arguments_binding_indices = MappedArguments::binding_indices(
+                parameters,
+                &scopes.parameter_scope(),
+                compiler.interner(),
+            );
+        }
 
         let code = compiler.finish();
 

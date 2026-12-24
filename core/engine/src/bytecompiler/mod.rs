@@ -42,7 +42,7 @@ use std::{
 
 use crate::{
     JsBigInt, JsStr, JsString, SourceText, SpannedSourceText,
-    builtins::function::{ThisMode, arguments::MappedArguments},
+    builtins::function::ThisMode,
     js_string,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
@@ -505,11 +505,11 @@ pub struct ByteCompiler<'ctx> {
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
-    /// Parameters passed to this function.
-    pub(crate) params: FormalParameterList,
+    /// The number of parameters of this function.
+    pub(crate) parameter_length: u32,
 
-    /// Scope of the function parameters.
-    pub(crate) parameter_scope: Scope,
+    /// Binding indices of the parameters that are mapped by the `arguments` object.
+    pub(crate) mapped_arguments_binding_indices: ThinVec<Option<u32>>,
 
     /// Bytecode
     pub(crate) bytecode: BytecodeEmitter,
@@ -533,7 +533,8 @@ pub struct ByteCompiler<'ctx> {
     pub(crate) current_open_environments_count: u32,
     code_block_flags: CodeBlockFlags,
     handlers: ThinVec<Handler>,
-    pub(crate) ic: Vec<InlineCache>,
+    /// The names of the properties accessed through each inline cache.
+    pub(crate) ic: Vec<JsString>,
     literals_map: FxHashMap<Literal, u32>,
     names_map: FxHashMap<Sym, u32>,
     bindings_map: FxHashMap<BindingLocator, u32>,
@@ -664,8 +665,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             bindings: Vec::default(),
             local_binding_registers: FxHashMap::default(),
             this_mode: ThisMode::Global,
-            params: FormalParameterList::default(),
-            parameter_scope: Scope::default(),
+            parameter_length: 0,
+            mapped_arguments_binding_indices: ThinVec::default(),
             current_open_environments_count: 0,
 
             register_allocator,
@@ -934,7 +935,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 BindingAccessOpcode::GetName => {
                     let ic_index = self.ic.len() as u32;
                     let name = self.bindings[*index as usize].name().clone();
-                    self.ic.push(InlineCache::new(name));
+                    self.ic.push(name);
                     self.bytecode.emit_get_name_global(
                         value.variable(),
                         (*index).into(),
@@ -1033,10 +1034,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         let ic_index = self.ic.len() as u32;
 
         let name_index = self.get_or_insert_name(ident);
-        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
+        let Constant::String(name) = &self.constants[name_index as usize] else {
             unreachable!("there should be a string at index")
         };
-        self.ic.push(InlineCache::new(name.clone()));
+        self.ic.push(name.clone());
 
         if let Some(receiver) = receiver {
             self.bytecode.emit_get_property_by_name_with_this(
@@ -1070,10 +1071,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         let ic_index = self.ic.len() as u32;
 
         let name_index = self.get_or_insert_name(ident);
-        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
+        let Constant::String(name) = &self.constants[name_index as usize] else {
             unreachable!("there should be a string at index")
         };
-        self.ic.push(InlineCache::new(name.clone()));
+        self.ic.push(name.clone());
 
         if let Some(receiver) = receiver {
             self.bytecode.emit_set_property_by_name_with_this(
@@ -1843,6 +1844,13 @@ impl<'ctx> ByteCompiler<'ctx> {
                 inner_fn(self, cached_reg.into());
                 return;
             }
+
+            // the binding is already resolved, so skip `compile_expr`, which would do it again
+            let reg = self.register_allocator.alloc();
+            self.emit_binding_access(BindingAccessOpcode::GetName, &index, &reg);
+            inner_fn(self, reg.variable());
+            self.register_allocator.dealloc(reg);
+            return;
         }
         let reg = self.register_allocator.alloc();
         self.compile_expr(expr, &reg);
@@ -2798,12 +2806,6 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         let final_bytecode_len = self.next_opcode_location();
 
-        let mapped_arguments_binding_indices = if self.emitted_mapped_arguments_object_opcode {
-            MappedArguments::binding_indices(&self.params, &self.parameter_scope, self.interner)
-        } else {
-            ThinVec::default()
-        };
-
         let register_count = self.register_allocator.finish();
 
         let source_map_entries = self.source_map_builder.build(final_bytecode_len.as_u32());
@@ -2812,14 +2814,14 @@ impl<'ctx> ByteCompiler<'ctx> {
             length: self.length,
             register_count,
             this_mode: self.this_mode,
-            parameter_length: self.params.as_ref().len() as u32,
-            mapped_arguments_binding_indices,
+            parameter_length: self.parameter_length,
+            mapped_arguments_binding_indices: self.mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),
             handlers: self.handlers,
             flags: Cell::new(self.code_block_flags),
-            ic: self.ic.into_boxed_slice(),
+            ic: self.ic.into_iter().map(InlineCache::new).collect(),
             source_info: SourceInfo::new(
                 SourceMap::new(source_map_entries, self.source_path),
                 self.function_name,
