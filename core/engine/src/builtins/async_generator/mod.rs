@@ -551,6 +551,20 @@ impl AsyncGenerator {
         value: JsValue,
         context: &mut Context,
     ) -> JsResult<()> {
+        if !Self::start_await_return(generator, value, context)? {
+            Self::drain_queue(generator, context)?;
+        }
+        Ok(())
+    }
+
+    /// The steps of `await_return` without the call of `drain_queue`, which would make them recursive.
+    ///
+    /// Returns `false` if there is nothing to wait for and the queue has to be drained further.
+    fn start_await_return(
+        generator: &JsObject<AsyncGenerator>,
+        value: JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
         // 1. Assert: generator.[[AsyncGeneratorState]] is draining-queue.
         assert_eq!(
             generator.borrow().data().state,
@@ -580,9 +594,8 @@ impl AsyncGenerator {
                 // a. Perform AsyncGeneratorCompleteStep(generator, promiseCompletion, true).
                 Self::complete_step(generator, Err(e), true, None, context)?;
                 // b. Perform AsyncGeneratorDrainQueue(generator).
-                Self::drain_queue(generator, context)?;
                 // c. Return unused.
-                return Ok(());
+                return Ok(false);
             }
         };
 
@@ -660,7 +673,7 @@ impl AsyncGenerator {
         );
 
         // 16. Return unused.
-        Ok(())
+        Ok(true)
     }
 
     /// `AsyncGeneratorDrainQueue ( generator )`
@@ -711,10 +724,10 @@ impl AsyncGenerator {
                 // c. If completion is a return completion, then
                 CompletionRecord::Return(val) => {
                     // i. Perform AsyncGeneratorAwaitReturn(generator).
-                    Self::await_return(generator, val, context)?;
-
-                    // ii. Set done to true.
-                    break;
+                    if Self::start_await_return(generator, val, context)? {
+                        // ii. Set done to true.
+                        break;
+                    }
                 }
                 // d. Else,
                 completion => {
@@ -724,16 +737,16 @@ impl AsyncGenerator {
 
                     // ii. Perform AsyncGeneratorCompleteStep(generator, completion, true).
                     Self::complete_step(generator, completion, true, None, context)?;
-
-                    // iii. If queue is empty, then
-                    if generator.borrow().data().queue.is_empty() {
-                        // 1. Set generator.[[AsyncGeneratorState]] to completed.
-                        generator.borrow_mut().data_mut().state = AsyncGeneratorState::Completed;
-                        generator.borrow_mut().data_mut().context = None;
-                        // 2. Set done to true.
-                        break;
-                    }
                 }
+            }
+
+            // iii. If queue is empty, then
+            if generator.borrow().data().queue.is_empty() {
+                // 1. Set generator.[[AsyncGeneratorState]] to completed.
+                generator.borrow_mut().data_mut().state = AsyncGeneratorState::Completed;
+                generator.borrow_mut().data_mut().context = None;
+                // 2. Set done to true.
+                break;
             }
         }
 

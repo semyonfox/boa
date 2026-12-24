@@ -897,10 +897,10 @@ impl CodeBlock {
             | Instruction::NewSpread
             | Instruction::SuperCallSpread
             | Instruction::PopPrivateEnvironment
+            | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
             Instruction::Reserved1
-            | Instruction::Reserved62
             | Instruction::Reserved2
             | Instruction::Reserved3
             | Instruction::Reserved4

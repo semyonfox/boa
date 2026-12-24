@@ -62,8 +62,8 @@ Constants:
 Bindings:
     0000: total, scope: GlobalDeclarative
 Handlers:
-    0000: Range: [00003f, 0000aa): Handler: 0000aa, Environment: 00
-    0001: Range: [0000aa, 0000b9): Handler: 0000b9, Environment: 00
+    0000: Range: [00003f, 0000aa): Handler: 0000aa, Environment: 00, Iterator: 00
+    0001: Range: [0000aa, 0000b9): Handler: 0000b9, Environment: 00, Iterator: 00
 Source Map:
     0000: 30..190: (7, 24)
     0001: 190..285: (12, 5)

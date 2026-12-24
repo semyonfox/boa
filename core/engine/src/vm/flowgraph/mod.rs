@@ -359,6 +359,7 @@ impl CodeBlock {
                 | Instruction::SetNameByLocator { .. }
                 | Instruction::PushObjectEnvironment { .. }
                 | Instruction::PopPrivateEnvironment
+                | Instruction::PopLocator
                 | Instruction::ImportCall { .. }
                 | Instruction::Exception { .. }
                 | Instruction::MaybeException { .. }
@@ -432,8 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved58
                 | Instruction::Reserved59
                 | Instruction::Reserved60
-                | Instruction::Reserved61
-                | Instruction::Reserved62 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved61 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

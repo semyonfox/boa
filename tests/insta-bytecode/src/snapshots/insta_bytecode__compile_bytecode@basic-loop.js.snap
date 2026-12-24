@@ -5,19 +5,22 @@ input_file: tests/insta-bytecode/scripts/basic-loop.js
 ---
 -------------------------- Compiled Output: '<main>' ---------------------------
 Location     Handler      Opcode                            Operands
-  000000                    StoreZero                         dst:r02
-  000005                    StoreInt8                         value:100, dst:r03
-  00000b                    Jump                              address:000019
-  000010                    Inc                               src:r02, dst:r02
-  000019                    JumpIfNotLessThan                 lhs:r02, rhs:r03, address:00002c
-  000026                    IncrementLoopIteration            
-  000027                    Jump                              address:000010
-  00002c                    CheckReturn                       
-  00002d                    Return                            
+  000000                    Move                              src:r00, dst:r01
+  000009                    Move                              src:r00, dst:r01
+  000012                    StoreZero                         dst:r03
+  000017                    StoreInt8                         value:100, dst:r04
+  00001d                    Jump                              address:00002b
+  000022                    Inc                               src:r03, dst:r03
+  00002b                    JumpIfNotLessThan                 lhs:r03, rhs:r04, address:00003e
+  000038                    IncrementLoopIteration            
+  000039                    Jump                              address:000022
+  00003e                    SetAccumulator                    src:r01
+  000043                    CheckReturn                       
+  000044                    Return                            
 
-Register Count: 5, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
+Register Count: 6, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants: <empty>
 Bindings: <empty>
 Handlers: <empty>
 Source Map:
-    0000: 16..25: (1, 26)
+    0000: 34..43: (1, 26)

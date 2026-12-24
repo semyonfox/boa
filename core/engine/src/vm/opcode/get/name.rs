@@ -147,6 +147,26 @@ impl Operation for GetLocator {
     const COST: u8 = 4;
 }
 
+/// `PopLocator` implements the Opcode Operation for `Opcode::PopLocator`
+///
+/// Operation:
+///  - Drop the locator of an assignment that isn't done.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PopLocator;
+
+impl PopLocator {
+    #[inline(always)]
+    pub(crate) fn operation((): (), context: &mut Context) {
+        context.vm.frame_mut().binding_stack.pop();
+    }
+}
+
+impl Operation for PopLocator {
+    const NAME: &'static str = "PopLocator";
+    const INSTRUCTION: &'static str = "INST - PopLocator";
+    const COST: u8 = 1;
+}
+
 /// `GetNameAndLocator` implements the Opcode Operation for `Opcode::GetNameAndLocator`
 ///
 /// Operation:

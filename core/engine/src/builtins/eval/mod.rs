@@ -357,11 +357,16 @@ impl Eval {
         context
             .eval_declaration_instantiation(&code_block)
             .inspect_err(|_| {
-                context.vm.pop_frame();
+                if let Some(frame) = context.vm.pop_frame() {
+                    context.vm.stack.truncate_to_frame(&frame);
+                }
             })?;
 
         let record = descend(|| context.run());
-        context.vm.pop_frame();
+        if let Some(frame) = context.vm.pop_frame() {
+            // the values are still there if it didn't run
+            context.vm.stack.truncate_to_frame(&frame);
+        }
 
         record
             .map_err(|TooDeep| RuntimeLimitError::Recursion)?

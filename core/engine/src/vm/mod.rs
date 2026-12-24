@@ -649,6 +649,13 @@ impl Vm {
         self.frames.pop()
     }
 
+    /// Drops the values and environments of the current frame, which won't run any more.
+    fn clear_frame(&mut self) {
+        let frame = self.frames.last_mut().expect("frame must exist");
+        frame.environments.truncate(frame.env_fp as usize);
+        self.stack.truncate_to_frame(frame);
+    }
+
     /// Handles an exception thrown at position `pc`.
     ///
     /// Returns `true` if the exception was handled, `false` otherwise.
@@ -669,6 +676,13 @@ impl Vm {
         debug_assert!(frame.iterators.len() >= iterator_count);
         frame.iterators.truncate(iterator_count);
         frame.environments.truncate(environment_sp as usize);
+
+        // an expression never goes on after a handler, so its assignments won't be done
+        frame.binding_stack.clear();
+
+        // values of callees and arguments of unfinished calls can be left above the registers
+        let registers_end = (frame.rp + frame.code_block.register_count) as usize;
+        self.stack.truncate(registers_end);
 
         true
     }
@@ -793,9 +807,7 @@ impl Context {
         {
             use crate::error::EngineError;
             if self.instructions_remaining == 0 {
-                return ControlFlow::Break(CompletionRecord::Throw(
-                    EngineError::NoInstructionsRemain.into(),
-                ));
+                return self.handle_error(EngineError::NoInstructionsRemain.into());
             }
             self.instructions_remaining -= 1;
         }
@@ -826,23 +838,15 @@ impl Context {
         // If we hit the execution step limit, bubble up the error to the
         // (Rust) caller instead of trying to handle as an exception.
         if !err.is_catchable() {
-            let mut frame = None;
-            let mut env_fp = self.vm.frame().environments.len();
-            loop {
-                if self.vm.frame().exit_early() {
-                    break;
-                }
-
-                env_fp = self.vm.frame().env_fp as usize;
-
-                let Some(f) = self.vm.pop_frame() else {
+            self.vm.pending_exception = None;
+            while !self.vm.frame().exit_early() {
+                let Some(frame) = self.vm.pop_frame() else {
                     break;
                 };
-                frame = Some(f);
-            }
-            self.vm.frame_mut().environments.truncate(env_fp);
-            if let Some(frame) = frame {
                 self.vm.stack.truncate_to_frame(&frame);
+            }
+            if self.vm.frame().exit_early() {
+                self.vm.clear_frame();
             }
             return ControlFlow::Break(CompletionRecord::Throw(err));
         }
@@ -915,11 +919,8 @@ impl Context {
                 .backtrace = Some(backtrace);
         }
 
-        let mut env_fp = self.vm.frame().env_fp;
         if self.vm.frame().exit_early() {
-            self.vm.frame_mut().environments.truncate(env_fp as usize);
-            let frame = self.vm.frames.last().expect("frame must exist");
-            self.vm.stack.truncate_to_frame(frame);
+            self.vm.clear_frame();
             return ControlFlow::Break(CompletionRecord::Throw(
                 self.vm
                     .pending_exception
@@ -930,8 +931,8 @@ impl Context {
 
         let mut frame = self.vm.pop_frame().expect("frame must exist");
 
-        loop {
-            env_fp = self.vm.frame().env_fp;
+        let env_fp = loop {
+            let env_fp = self.vm.frame().env_fp;
             let pc = self.vm.frame().pc;
             let exit_early = self.vm.frame().exit_early();
 
@@ -940,6 +941,7 @@ impl Context {
             }
 
             if exit_early {
+                self.vm.clear_frame();
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
@@ -949,10 +951,10 @@ impl Context {
             }
 
             let Some(f) = self.vm.pop_frame() else {
-                break;
+                break env_fp;
             };
             frame = f;
-        }
+        };
         self.vm.frame_mut().environments.truncate(env_fp as usize);
         self.vm.stack.truncate_to_frame(&frame);
         ControlFlow::Continue(())

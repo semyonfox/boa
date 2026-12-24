@@ -1080,6 +1080,9 @@ generate_opcodes! {
     ///   - binding_index: `IndexOperand`
     GetLocator { binding_index: IndexOperand },
 
+    /// Drop the locator of an assignment that isn't done.
+    PopLocator,
+
     /// Find a binding on the environment chain and store its value in dst, and push its
     /// `BindingLocator` to the `bindings_stack`.
     ///
@@ -2256,6 +2259,4 @@ generate_opcodes! {
     Reserved60 => Reserved,
     /// Reserved [`Opcode`].
     Reserved61 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved62 => Reserved,
 }

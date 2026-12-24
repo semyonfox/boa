@@ -2,7 +2,11 @@ use super::jump_control::{
     JumpControlInfo, JumpRecord, JumpRecordAction, JumpRecordKind, ReturnValueLocation,
 };
 use crate::{bytecompiler::ByteCompiler, vm::CallFrame};
-use boa_ast::{Statement, stack::grow, statement::LabelledItem};
+use boa_ast::{
+    Statement,
+    stack::{grow, is_low},
+    statement::LabelledItem,
+};
 
 mod block;
 mod r#break;
@@ -17,10 +21,9 @@ mod with;
 impl ByteCompiler<'_> {
     /// Compiles a [`Statement`] `boa_ast` node.
     pub fn compile_stmt(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
-        grow(|| self.compile_stmt_impl(node, use_expr, root_statement));
-    }
-
-    fn compile_stmt_impl(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
+        if is_low() {
+            return grow(|| self.compile_stmt(node, use_expr, root_statement));
+        }
         if always_has_value(node) {
             self.reset_completion(use_expr);
         }

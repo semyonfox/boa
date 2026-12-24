@@ -450,12 +450,14 @@ impl Access<'_> {
         }
     }
 
-    const fn from_expression(expr: &Expression) -> Option<Access<'_>> {
+    const fn from_expression(mut expr: &Expression) -> Option<Access<'_>> {
+        while let Expression::Parenthesized(inner) = expr {
+            expr = inner.expression();
+        }
         match expr {
             Expression::Identifier(name) => Some(Access::Variable { name: *name }),
             Expression::PropertyAccess(access) => Some(Access::Property { access }),
             Expression::This(_this) => Some(Access::This),
-            Expression::Parenthesized(expr) => Self::from_expression(expr.expression()),
             _ => None,
         }
     }
@@ -1829,6 +1831,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             let is_root = use_expr && !block;
             if is_root && needs_completion_slot(&list.statements()[use_expr_index..]) {
                 self.completion_slot = Some(self.register_allocator.alloc_persistent().index());
+                // the register might have been used by the declarations
+                self.emit_completion(&CallFrame::undefined_register());
             }
 
             for (i, item) in list.statements().iter().enumerate() {
@@ -1846,8 +1850,9 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     /// Compile an [`Expression`].
+    #[inline]
     pub(crate) fn compile_expr(&mut self, expr: &Expression, dst: &'_ Register) {
-        grow(|| self.compile_expr_impl(expr, dst));
+        self.compile_expr_impl(expr, dst);
     }
 
     /// Compile an expression purely for its side effects, discarding the result.

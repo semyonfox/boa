@@ -313,3 +313,8 @@ fn can_correlate_binding_to_scope() {
     // THEN
     assert_eq!(binding.locator().unique_scope_id(), child1.unique_id());
 }
+
+#[test]
+fn deep_scopes_do_not_overflow_the_stack() {
+    drop((0..100_000).fold(Scope::new_global(), |outer, _| Scope::new(outer, false)));
+}

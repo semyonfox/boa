@@ -1,5 +1,5 @@
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Label, Register},
+    bytecompiler::{Access, BindingAccessOpcode, BindingKind, ByteCompiler, Label, Register},
     vm::opcode::BindingOpcode,
 };
 use boa_ast::{
@@ -147,7 +147,7 @@ impl ByteCompiler<'_> {
                         );
                     }
 
-                    early_exit = emit(&mut compiler, dst, assign.rhs(), assign.op());
+                    let short_circuit = emit(&mut compiler, dst, assign.rhs(), assign.op());
 
                     if is_lexical {
                         match compiler
@@ -180,6 +180,18 @@ impl ByteCompiler<'_> {
                             dst,
                         );
                     }
+
+                    early_exit = match short_circuit {
+                        // nothing is assigned, so the locator is still there
+                        Some(label) if !is_lexical && !matches!(index, BindingKind::Local(_)) => {
+                            let skip = compiler.jump();
+                            compiler.patch_jump(label);
+                            compiler.bytecode.emit_pop_locator();
+                            compiler.patch_jump(skip);
+                            None
+                        }
+                        label => label,
+                    };
                 }
                 Access::Property { access } => match access {
                     PropertyAccess::Simple(access) => match access.field() {

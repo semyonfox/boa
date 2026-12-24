@@ -32,7 +32,7 @@ use crate::{
     property::{Attribute, PropertyDescriptor, PropertyKey},
     realm::Realm,
     script::Script,
-    vm::{ActiveRunnable, CallFrame, Vm},
+    vm::{ActiveRunnable, CallFrame, CallFrameFlags, Vm},
 };
 
 use self::intrinsics::StandardConstructor;
@@ -519,7 +519,6 @@ impl Context {
     /// The stack trace is returned ordered with the most recent frames first.
     #[inline]
     pub fn stack_trace(&self) -> impl Iterator<Item = &CallFrame> {
-        use crate::vm::CallFrameFlags;
         // The first frame is always a dummy frame (see `Vm` implementation for more details),
         // so skip the dummy frame, filter out lightweight native frames, and return the reversed
         // list so that the most recent frames are first.
@@ -880,7 +879,7 @@ impl Context {
     ///
     /// [spec]: https://tc39.es/ecma262/#active-function-object
     pub(crate) fn active_function_object(&self) -> Option<JsObject> {
-        if self.vm.native_active_function.is_some() {
+        if self.vm.frame().flags.contains(CallFrameFlags::NATIVE_FRAME) {
             return self.vm.native_active_function.clone();
         }
 

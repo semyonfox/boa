@@ -666,6 +666,11 @@ impl IteratorRecord {
     ///
     ///  [spec]: https://tc39.es/ecma262/#sec-iteratorclose
     pub fn close(&self, completion: JsResult<JsValue>, context: &mut Context) -> JsResult<JsValue> {
+        // an engine error ends the script, so nothing of it can run any more
+        if completion.as_ref().is_err_and(|err| !err.is_catchable()) {
+            return completion;
+        }
+
         // 1. Assert: Type(iteratorRecord.[[Iterator]]) is Object.
 
         // 2. Let iterator be iteratorRecord.[[Iterator]].
@@ -682,12 +687,17 @@ impl IteratorRecord {
 
                 if let Some(r#return) = r#return {
                     // c. Set innerResult to Completion(Call(return, iterator)).
-                    r#return.call(&iterator.clone().into(), &[], context)
+                    match r#return.call(&iterator.clone().into(), &[], context) {
+                        Err(err) if !err.is_catchable() => return Err(err),
+                        result => result,
+                    }
                 } else {
                     // b. If return is undefined, return ? completion.
                     return completion;
                 }
             }
+            // an engine error ends the script, whatever it was doing
+            Err(inner_result) if !inner_result.is_catchable() => return Err(inner_result),
             Err(inner_result) => {
                 // 5. If completion.[[Type]] is throw, return ? completion.
                 completion?;

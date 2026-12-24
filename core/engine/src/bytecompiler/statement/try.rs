@@ -89,6 +89,11 @@ impl ByteCompiler<'_> {
 
                 let no_throw = self.jump();
                 self.patch_handler(catch_handler);
+                // kept in a register, as the finally block can throw and catch too.
+                // a `return()` of a generator gets here without an exception
+                let has_exception = self.register_allocator.alloc();
+                self.bytecode
+                    .emit_maybe_exception(has_exception.variable(), error.variable());
                 self.bytecode.emit_store_true(finally_re_throw.variable());
 
                 self.patch_jump(no_throw);
@@ -100,10 +105,14 @@ impl ByteCompiler<'_> {
                     .expect("there should be a try block")
                     .flags |= JumpControlInfoFlags::IN_FINALLY;
                 self.compile_finally_stmt(f);
-                self.register_allocator.dealloc(error);
                 let do_not_throw_exit = self.jump_if_false(&finally_re_throw);
+                let generator_return = self.jump_if_false(&has_exception);
+                self.bytecode.emit_throw(error.variable());
+                self.patch_jump(generator_return);
                 self.bytecode.emit_re_throw();
                 self.patch_jump(do_not_throw_exit);
+                self.register_allocator.dealloc(has_exception);
+                self.register_allocator.dealloc(error);
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
                 self.register_allocator.dealloc(finally_jump_index);
@@ -215,6 +224,7 @@ impl ByteCompiler<'_> {
         let value = self.register_allocator.alloc();
         if let Some(slot) = self.completion_slot {
             self.bytecode.emit_move(value.variable(), slot.into());
+            self.emit_completion(&CallFrame::undefined_register());
         } else {
             self.bytecode
                 .emit_set_register_from_accumulator(value.variable());

@@ -68,7 +68,11 @@ enum ModuleStatus {
         source_text: SourceText,
         ancestor_index: usize,
     },
+    /// Linked, but a module that it's in a cycle with isn't, so it can still go back.
     PreLinked {
+        #[unsafe_ignore_trace]
+        source: boa_ast::Module,
+        source_text: SourceText,
         environment: Gc<DeclarativeEnvironment>,
         context: SourceTextContext,
         ancestor_index: usize,
@@ -849,6 +853,11 @@ impl SourceTextModule {
                         source,
                         source_text,
                         ..
+                    }
+                    | ModuleStatus::PreLinked {
+                        source,
+                        source_text,
+                        ..
                     } => ModuleStatus::Unlinked {
                         source,
                         source_text,
@@ -946,7 +955,8 @@ impl SourceTextModule {
                 });
 
                 // iii. If requiredModule.[[Status]] is linking, then
-                let required_index = if let ModuleStatus::Linking { ancestor_index, .. } =
+                let required_index = if let ModuleStatus::Linking { ancestor_index, .. }
+                | ModuleStatus::PreLinked { ancestor_index, .. } =
                     &*required_module_src.status.borrow()
                 {
                     Some(*ancestor_index)
@@ -1006,6 +1016,7 @@ impl SourceTextModule {
                             ancestor_index: info,
                             context,
                             environment,
+                            ..
                         } => ModuleStatus::Linked {
                             ancestor_index: info,
                             context,
@@ -1050,6 +1061,10 @@ impl SourceTextModule {
                     )
                 }
                 ModuleStatus::Linked { .. } => (module_self.clone(), None),
+                // an engine error never rejects the promise, so it would stay pending
+                ModuleStatus::Evaluated {
+                    error: Some(err), ..
+                } if !err.is_catchable() => return Err(err.clone()),
                 // 3. If module.[[Status]] is either evaluating-async or evaluated, set module to module.[[CycleRoot]].
                 ModuleStatus::EvaluatingAsync {
                     cycle_root,
@@ -1367,7 +1382,7 @@ impl SourceTextModule {
 
             //     d. If module.[[PendingAsyncDependencies]] = 0, perform ExecuteAsyncModule(module).
             if pending_async_dependencies == 0 {
-                self.execute_async(module_self, context);
+                self.execute_async(module_self, context)?;
             }
         } else {
             // 13. Else,
@@ -1455,7 +1470,7 @@ impl SourceTextModule {
     /// Abstract operation [`ExecuteAsyncModule ( module )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-execute-async-module
-    fn execute_async(&self, module_self: &Module, context: &mut Context) {
+    fn execute_async(&self, module_self: &Module, context: &mut Context) -> JsResult<()> {
         // 1. Assert: module.[[Status]] is either evaluating or evaluating-async.
         debug_assert!(matches!(
             &*self.status.borrow(),
@@ -1520,8 +1535,8 @@ impl SourceTextModule {
 
         // 9. Perform ! module.ExecuteModule(capability).
         // 10. Return unused.
+        // an error of the module rejects the promise, so this can only be an engine error
         self.execute(module_self, Some(capability), context)
-            .expect("async modules cannot directly throw");
     }
 
     /// Abstract operation [`GatherAvailableAncestors ( module, execList )`][spec].
@@ -1926,6 +1941,7 @@ impl SourceTextModule {
             .vm
             .pop_frame()
             .js_expect("There should be a call frame")?;
+        context.vm.stack.truncate_to_frame(&frame);
 
         let env = frame
             .environments
@@ -1935,7 +1951,13 @@ impl SourceTextModule {
 
         // 16. Set module.[[Context]] to moduleContext.
         self.status.borrow_mut().transition(|state| match state {
-            ModuleStatus::Linking { ancestor_index, .. } => ModuleStatus::PreLinked {
+            ModuleStatus::Linking {
+                source,
+                source_text,
+                ancestor_index,
+            } => ModuleStatus::PreLinked {
+                source,
+                source_text,
                 environment: env,
                 ancestor_index,
                 context: SourceTextContext {
@@ -2137,7 +2159,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         let has_tla = m_src.code.has_tla;
         if has_tla {
             // i. Perform ExecuteAsyncModule(m).
-            m_src.execute_async(&m, context);
+            m_src.execute_async(&m, context)?;
             continue;
         }
         // c. Else,
@@ -2151,7 +2173,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
             let e = &JsError::from_opaque(e.into_opaque(context)?);
 
             // 1. Perform AsyncModuleExecutionRejected(m, result.[[Value]]).
-            async_module_execution_rejected(module, e, context)?;
+            async_module_execution_rejected(&m, e, context)?;
             continue;
         }
 

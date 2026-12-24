@@ -375,7 +375,10 @@ pub(crate) fn native_function_call(
     )
     .with_flags(CallFrameFlags::REGISTERS_ALREADY_PUSHED | CallFrameFlags::NATIVE_FRAME);
     context.vm.frames.push(native_frame);
-    context.vm.native_active_function = Some(this_function_object);
+    let outer_function = context
+        .vm
+        .native_active_function
+        .replace(this_function_object);
 
     let result = if constructor.is_some() {
         function.call(&JsValue::undefined(), &args, context)
@@ -384,7 +387,7 @@ pub(crate) fn native_function_call(
     }
     .map_err(|err| err.inject_realm(context.realm().clone()));
 
-    context.vm.native_active_function = None;
+    context.vm.native_active_function = outer_function;
     context.vm.frames.pop();
 
     context.vm.shadow_stack.pop();
@@ -438,7 +441,10 @@ fn native_function_construct(
     )
     .with_flags(CallFrameFlags::REGISTERS_ALREADY_PUSHED | CallFrameFlags::NATIVE_FRAME);
     context.vm.frames.push(native_frame);
-    context.vm.native_active_function = Some(this_function_object);
+    let outer_function = context
+        .vm
+        .native_active_function
+        .replace(this_function_object);
 
     let new_target = context.vm.stack.pop();
     let args = context
@@ -474,7 +480,7 @@ fn native_function_construct(
             }
         });
 
-    context.vm.native_active_function = None;
+    context.vm.native_active_function = outer_function;
     context.vm.frames.pop();
 
     context.vm.shadow_stack.pop();

@@ -5,8 +5,8 @@ use std::future;
 use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
-use boa_engine::module::{ModuleLoader, Referrer};
-use boa_engine::{Context, JsResult, JsString, Module, Source, js_string};
+use boa_engine::module::{MapModuleLoader, ModuleLoader, Referrer};
+use boa_engine::{Context, Finalize, JsData, JsResult, JsString, Module, Source, Trace, js_string};
 
 #[test]
 fn test_json_module_from_str() {
@@ -510,4 +510,55 @@ fn long_import_chain() {
     // not enough for one of the steps on its own
     let small = std::thread::Builder::new().stack_size(1 << 20);
     small.spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
+fn failed_link_of_a_cycle() {
+    let loader = Rc::new(MapModuleLoader::new());
+    let context = &mut Context::builder()
+        .module_loader(loader.clone())
+        .build()
+        .unwrap();
+    let mut parse = |source: &str| Module::parse(Source::from_bytes(source), None, context);
+    let first = parse("import { missing } from 'second';").unwrap();
+    // already linked when the first one fails
+    let second = parse("import 'first';").unwrap();
+    loader.insert("first", first.clone());
+    loader.insert("second", second.clone());
+
+    first.load(context);
+    context.run_jobs().unwrap();
+    assert!(first.link(context).is_err());
+    assert!(second.link(context).is_err());
+}
+
+#[test]
+fn namespace_does_not_keep_the_realm_alive() {
+    #[derive(Trace, Finalize, JsData)]
+    struct Probe {
+        #[unsafe_ignore_trace]
+        _alive: Rc<()>,
+    }
+
+    let probe = Rc::new(());
+    let alive = Rc::downgrade(&probe);
+    {
+        let mut context = Context::default();
+        context
+            .realm()
+            .host_defined_mut()
+            .insert(Probe { _alive: probe });
+        let module = Module::parse(
+            Source::from_bytes("export function f() {}"),
+            None,
+            &mut context,
+        )
+        .unwrap();
+        let promise = module.load_link_evaluate(&mut context);
+        context.run_jobs().unwrap();
+        assert!(matches!(promise.state(), PromiseState::Fulfilled(_)));
+        module.namespace(&mut context);
+    }
+    boa_gc::force_collect();
+    assert!(alive.upgrade().is_none());
 }

@@ -391,3 +391,22 @@ fn keys_and_heritage_are_strict_in_sloppy_code() {
         ),
     ]);
 }
+
+#[test]
+fn private_names_of_a_failed_class() {
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r#"
+            class Outer {
+                #x = 1;
+                get() {
+                    try {
+                        class Inner { #x; [missing]() {} }
+                    } catch {}
+                    return this.#x;
+                }
+            }
+            new Outer().get()
+        "#},
+        1,
+    )]);
+}

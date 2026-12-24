@@ -205,8 +205,11 @@ impl ByteCompiler<'_> {
                 _ => {}
             }
         }
-        self.bytecode
-            .emit_push_private_environment(class_register.variable(), name_indices);
+        let private_handler = (!name_indices.is_empty()).then(|| {
+            self.bytecode
+                .emit_push_private_environment(class_register.variable(), name_indices);
+            self.push_handler()
+        });
 
         let mut static_elements = Vec::new();
 
@@ -713,7 +716,15 @@ impl ByteCompiler<'_> {
         self.register_allocator.dealloc(proto_register);
 
         self.pop_declarative_scope(outer_scope);
-        self.bytecode.emit_pop_private_environment();
+        if let Some(handler) = private_handler {
+            self.bytecode.emit_pop_private_environment();
+            let skip = self.jump();
+            // the private names are gone too if the class throws
+            self.patch_handler(handler);
+            self.bytecode.emit_pop_private_environment();
+            self.bytecode.emit_re_throw();
+            self.patch_jump(skip);
+        }
 
         if let Some(dst) = dst {
             self.bytecode

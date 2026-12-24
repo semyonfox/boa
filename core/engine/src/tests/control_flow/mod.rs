@@ -177,6 +177,30 @@ fn catch_binding_pattern_array() {
 }
 
 #[test]
+fn throw_in_catch_survives_catch_in_finally() {
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r#"
+            let result;
+            try {
+                try {
+                    throw 1;
+                } catch {
+                    throw 2;
+                } finally {
+                    try {
+                        throw 3;
+                    } catch {}
+                }
+            } catch (e) {
+                result = e;
+            }
+            result
+        "#},
+        2,
+    )]);
+}
+
+#[test]
 fn catch_binding_finally() {
     run_test_actions([TestAction::assert_eq(
         indoc! {r#"

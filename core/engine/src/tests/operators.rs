@@ -839,6 +839,8 @@ fn logical_assignment() {
         TestAction::assert_eq("{ let a = 20; a &&= 10; a }", 10),
         TestAction::assert_eq("{ let a = null; a ||= 10; a }", 10),
         TestAction::assert_eq("{ let a = 20; a ||= 10; a }", 20),
+        // the assignment around one that isn't done
+        TestAction::assert_eq("var b = 1, c = 0; c = (b ||= 2); c", 1),
     ]);
 }
 

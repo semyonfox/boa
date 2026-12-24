@@ -479,8 +479,12 @@ impl Context {
         };
         let max_index = self.vm.frame().environments.len() as u32;
 
+        // goes along the chain, as looking up every index would start from the tip again
+        let mut next = self.vm.frame().environments.tip.clone();
         for index in (min_index..max_index).rev() {
-            match self.environment_expect(index) {
+            let node = next.take().expect("environment index must be in range");
+            next.clone_from(&node.parent);
+            match &node.env {
                 Environment::Declarative(env) => {
                     if env.poisoned() || deleted_binding {
                         if let Some(env) = env.kind().as_function()

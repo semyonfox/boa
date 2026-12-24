@@ -30,6 +30,7 @@ use boa_ast::{
         },
         operator::Conditional,
     },
+    stack::{grow, is_low},
 };
 use thin_vec::ThinVec;
 
@@ -88,6 +89,9 @@ impl ByteCompiler<'_> {
     }
 
     pub(crate) fn compile_expr_impl(&mut self, expr: &Expression, dst: &Register) {
+        if is_low() {
+            return grow(|| self.compile_expr_impl(expr, dst));
+        }
         match expr {
             Expression::Literal(lit) => self.compile_literal(lit, dst),
             Expression::RegExpLiteral(regexp) => {
