@@ -32,6 +32,10 @@ pub(super) struct Tally {
     pub(super) super_calls: u32,
     /// `new.target`.
     pub(super) new_targets: u32,
+    /// Statements and loop heads that declare something with `var`.
+    pub(super) vars: u32,
+    /// `break`, `continue` and labelled statements.
+    pub(super) jumps: u32,
 }
 
 /// Token cursor.

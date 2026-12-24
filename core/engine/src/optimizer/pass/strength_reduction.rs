@@ -11,6 +11,17 @@ use boa_ast::{
 pub(crate) struct StrengthReduction;
 
 impl StrengthReduction {
+    /// Returns `false` if [`StrengthReduction::reduce_expression`] would keep the expression.
+    pub(crate) fn may_reduce(expr: &Expression) -> bool {
+        matches!(
+            expr,
+            Expression::Binary(binary) if matches!(
+                binary.op(),
+                BinaryOp::Arithmetic(ArithmeticOp::Exp | ArithmeticOp::Div)
+            )
+        )
+    }
+
     pub(crate) fn reduce_expression(expr: &mut Expression) -> PassAction<Expression> {
         match expr {
             Expression::Binary(binary) => Self::try_reduce_binary(binary),

@@ -354,12 +354,14 @@ where
         }
 
         // It is a Syntax Error if any element of the LexicallyDeclaredNames of ScriptBody also occurs in the VarDeclaredNames of ScriptBody.
-        for name in var_declared_names(&script) {
-            if lexical_names.contains(&name) {
-                return Err(Error::general(
-                    "lexical name declared multiple times",
-                    Position::new(1, 1),
-                ));
+        if !lexical_names.is_empty() {
+            for name in var_declared_names(&script) {
+                if lexical_names.contains(&name) {
+                    return Err(Error::general(
+                        "lexical name declared multiple times",
+                        Position::new(1, 1),
+                    ));
+                }
             }
         }
 
@@ -439,7 +441,9 @@ where
             }
         }
 
-        if let Err(error) = check_labels(&body) {
+        if cursor.tally().jumps != 0
+            && let Err(error) = check_labels(&body)
+        {
             return Err(Error::lex(LexError::Syntax(
                 error.message(interner).into(),
                 Position::new(1, 1),

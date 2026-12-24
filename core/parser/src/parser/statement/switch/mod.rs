@@ -70,6 +70,7 @@ where
 
         let position = cursor.peek(0, interner).or_abrupt()?.span().start();
 
+        let tally = cursor.tally();
         let cases = CaseBlock::new(self.allow_yield, self.allow_await, self.allow_return)
             .parse(cursor, interner)?;
 
@@ -95,12 +96,14 @@ where
 
         // It is a Syntax Error if any element of the LexicallyDeclaredNames of CaseBlock also occurs
         // in the VarDeclaredNames of CaseBlock.
-        for name in var_declared_names(&switch) {
-            if lexical_names.contains_key(&name) {
-                return Err(Error::general(
-                    "lexical name declared in var declared names",
-                    position,
-                ));
+        if !lexical_names.is_empty() && cursor.tally().vars != tally.vars {
+            for name in var_declared_names(&switch) {
+                if lexical_names.contains_key(&name) {
+                    return Err(Error::general(
+                        "lexical name declared in var declared names",
+                        position,
+                    ));
+                }
             }
         }
 

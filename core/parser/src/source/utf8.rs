@@ -51,18 +51,10 @@ impl<R: Read> UTF8Input<R> {
         };
         Ok(())
     }
-}
 
-impl<R: Read> ReadChar for UTF8Input<R> {
-    /// Retrieves the next unchecked char in u32 code point.
-    fn next_char(&mut self) -> io::Result<Option<u32>> {
-        // Decode UTF-8
-        let x = match self.next_byte()? {
-            Some(b) if b >= 128 => b,         // UTF-8 codepoint
-            b => return Ok(b.map(u32::from)), // ASCII or None
-        };
-
-        // Multibyte case follows
+    /// Reads the rest of a character that starts with the non ASCII byte `x`.
+    #[inline(never)]
+    fn finish_char(&mut self, x: u8) -> io::Result<u32> {
         // Decode from a byte combination out of: [[[x y] z] w]
         // NOTE: Performance is sensitive to the exact formulation here
         let init = utf8_first_byte(x, 2);
@@ -82,9 +74,32 @@ impl<R: Read> ReadChar for UTF8Input<R> {
             }
         }
 
-        Ok(Some(ch))
+        Ok(ch)
+    }
+}
+
+impl<R: Read> ReadChar for UTF8Input<R> {
+    /// Retrieves the next unchecked char in u32 code point.
+    #[inline]
+    fn next_char(&mut self) -> io::Result<Option<u32>> {
+        // Decode UTF-8
+        let x = match self.next_byte()? {
+            Some(b) if b >= 128 => b,         // UTF-8 codepoint
+            b => return Ok(b.map(u32::from)), // ASCII or None
+        };
+
+        self.finish_char(x).map(Some)
     }
 
+    #[inline]
+    fn peek_ascii(&self) -> Option<u8> {
+        self.chunk[..self.len]
+            .get(self.pos)
+            .copied()
+            .filter(u8::is_ascii)
+    }
+
+    #[inline]
     fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
     where
         F: Fn(u8) -> bool,

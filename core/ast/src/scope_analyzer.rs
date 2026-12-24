@@ -9,7 +9,10 @@ use crate::operations::annex_b_function_declarations_names;
 use crate::{
     Declaration, Module, Script, StatementListItem, ToJsString,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
-    expression::{Identifier, literal::ObjectMethodDefinition},
+    expression::{
+        Identifier, NewTarget, SuperCall, access::SuperPropertyAccess,
+        literal::ObjectMethodDefinition,
+    },
     function::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
@@ -27,7 +30,7 @@ use crate::{
         Block, Catch, ForInLoop, ForLoop, ForOfLoop, Switch, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
     },
-    visitor::{NodeRef, NodeRefMut, VisitorMut},
+    visitor::{NodeRef, NodeRefMut, VisitWith, VisitorMut},
 };
 use boa_interner::{Interner, Sym};
 use indexmap::IndexSet;
@@ -594,6 +597,24 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         if self.in_arrow {
             self.scope.escape_this_in_enclosing_function_scope();
         }
+        ControlFlow::Continue(())
+    }
+
+    fn visit_super_property_access_mut(
+        &mut self,
+        node: &'ast mut SuperPropertyAccess,
+    ) -> ControlFlow<Self::BreakTy> {
+        self.scope.mark_super_or_new_target();
+        node.visit_with_mut(self)
+    }
+
+    fn visit_super_call_mut(&mut self, node: &'ast mut SuperCall) -> ControlFlow<Self::BreakTy> {
+        self.scope.mark_super_or_new_target();
+        node.visit_with_mut(self)
+    }
+
+    fn visit_new_target_mut(&mut self, _node: &'ast mut NewTarget) -> ControlFlow<Self::BreakTy> {
+        self.scope.mark_super_or_new_target();
         ControlFlow::Continue(())
     }
 
@@ -1695,10 +1716,11 @@ impl ScopeIndexVisitor {
         } else if !arrow {
             assert!(scopes.function_scope().is_function());
             scopes.requires_function_scope = scopes.function_scope().escaped_this()
-                || contains(parameters, ContainsSymbol::Super)
-                || contains(body, ContainsSymbol::Super)
-                || contains(parameters, ContainsSymbol::NewTarget)
-                || contains(body, ContainsSymbol::NewTarget);
+                || (scopes.function_scope().may_contain_super_or_new_target()
+                    && (contains(parameters, ContainsSymbol::Super)
+                        || contains(body, ContainsSymbol::Super)
+                        || contains(parameters, ContainsSymbol::NewTarget)
+                        || contains(body, ContainsSymbol::NewTarget)));
             self.index += u32::from(scopes.requires_function_scope);
         }
 

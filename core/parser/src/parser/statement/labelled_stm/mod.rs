@@ -54,6 +54,7 @@ where
             .sym();
 
         cursor.expect(Punctuator::Colon, "Labelled Statement", interner)?;
+        cursor.tally_mut().jumps += 1;
 
         let strict = cursor.strict();
         let next_token = cursor.peek(0, interner).or_abrupt()?;

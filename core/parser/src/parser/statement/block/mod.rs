@@ -84,6 +84,7 @@ where
             return Ok(statement::Block::from((vec![], cursor.linear_pos())));
         }
         let position = cursor.peek(0, interner).or_abrupt()?.span().start();
+        let tally = cursor.tally();
         let (statement_list, _end) = StatementList::new(
             self.allow_yield,
             self.allow_await,
@@ -116,12 +117,14 @@ where
 
         // It is a Syntax Error if any element of the LexicallyDeclaredNames of StatementList also
         // occurs in the VarDeclaredNames of StatementList.
-        for name in var_declared_names(&statement_list) {
-            if lexical_names.contains_key(&name) {
-                return Err(Error::general(
-                    "lexical name declared in var names",
-                    position,
-                ));
+        if !lexical_names.is_empty() && cursor.tally().vars != tally.vars {
+            for name in var_declared_names(&statement_list) {
+                if lexical_names.contains_key(&name) {
+                    return Err(Error::general(
+                        "lexical name declared in var names",
+                        position,
+                    ));
+                }
             }
         }
 

@@ -58,6 +58,7 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         cursor.expect((Keyword::Break, false), "break statement", interner)?;
+        cursor.tally_mut().jumps += 1;
 
         let label = if let SemicolonResult::Found(tok) = cursor.peek_semicolon(interner)? {
             if tok.map(Token::kind) == Some(&TokenKind::Punctuator(Punctuator::Semicolon)) {

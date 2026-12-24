@@ -88,18 +88,24 @@ impl<R> Tokenizer<R> for Identifier {
             Self::take_identifier_name(cursor, start_pos, self.init, &mut buffer)?;
         let identifier_name = name_as_str(&buffer);
 
-        let token_kind = match identifier_name.parse() {
-            Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
-            Err(_) if identifier_name == "true" => {
+        // Rules out most names before comparing them with all the keywords.
+        let may_be_keyword =
+            matches!(buffer[..], [b'a'..=b'y', b'a'..=b'z', ..]) && buffer.len() <= 10;
+
+        let keyword = may_be_keyword.then(|| identifier_name.parse().ok());
+
+        let token_kind = match keyword.flatten() {
+            Some(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
+            None if identifier_name == "true" => {
                 TokenKind::BooleanLiteral((true, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "false" => {
+            None if identifier_name == "false" => {
                 TokenKind::BooleanLiteral((false, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "null" => {
+            None if identifier_name == "null" => {
                 TokenKind::NullLiteral(ContainsEscapeSequence(contains_escaped_chars))
             }
-            Err(_) => TokenKind::IdentifierName((
+            None => TokenKind::IdentifierName((
                 interner.get_or_intern(identifier_name),
                 ContainsEscapeSequence(contains_escaped_chars),
             )),

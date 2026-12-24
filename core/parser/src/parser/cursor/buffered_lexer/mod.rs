@@ -138,29 +138,23 @@ where
 
         let previous_index = self.write_index.checked_sub(1).unwrap_or(PEEK_BUF_SIZE - 1);
 
-        if let Some(ref token) = self.peeked[previous_index]
-            && token.kind() == &TokenKind::LineTerminator
-        {
-            // We don't want to have multiple contiguous line terminators in the buffer, since
-            // they have no meaning.
-            let next = loop {
-                self.lexer.skip_html_close(interner)?;
-                let next = self.lexer.next_no_skip(interner)?;
-                if let Some(ref token) = next {
-                    match token.kind() {
-                        TokenKind::LineTerminator => { /* skip */ }
-                        TokenKind::Comment => self.lexer.skip_html_close(interner)?,
-                        _ => break next,
-                    }
-                } else {
-                    break None;
-                }
-            };
+        // We don't want to have multiple contiguous line terminators in the buffer, since
+        // they have no meaning.
+        let after_line_terminator = self.peeked[previous_index]
+            .as_ref()
+            .is_some_and(|token| matches!(token.kind(), TokenKind::LineTerminator));
 
-            self.peeked[self.write_index] = next;
-        } else {
-            self.peeked[self.write_index] = self.lexer.next(interner)?;
-        }
+        self.peeked[self.write_index] = loop {
+            if after_line_terminator {
+                self.lexer.skip_html_close(interner)?;
+            }
+            let next = self.lexer.next_no_skip(interner)?;
+            match next.as_ref().map(Token::kind) {
+                Some(TokenKind::LineTerminator) if after_line_terminator => { /* skip */ }
+                Some(TokenKind::Comment) => { /* skip */ }
+                _ => break next,
+            }
+        };
 
         self.write_index = (self.write_index + 1) % PEEK_BUF_SIZE;
         debug_assert_ne!(

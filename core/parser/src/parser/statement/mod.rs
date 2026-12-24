@@ -965,7 +965,9 @@ where
             let tally = cursor.tally();
             let item = ModuleItem.parse(cursor, interner)?;
 
-            if let Err(error) = check_labels(&item) {
+            if cursor.tally().jumps != tally.jumps
+                && let Err(error) = check_labels(&item)
+            {
                 return Err(Error::lex(LexError::Syntax(
                     error.message(interner).into(),
                     Position::new(1, 1),

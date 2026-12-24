@@ -203,6 +203,8 @@ pub(crate) struct Inner {
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
+    // Is there any `super` or `new.target` in this scope or in the ones nested in it.
+    super_or_new_target: Cell<bool>,
 
     context: Rc<ScopeContext>,
 }
@@ -219,6 +221,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function: true,
                 this_escaped: Cell::new(false),
+                super_or_new_target: Cell::new(false),
                 context: Rc::default(),
             }),
         }
@@ -234,6 +237,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function,
                 this_escaped: Cell::new(false),
+                super_or_new_target: Cell::new(false),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -454,6 +458,18 @@ impl Scope {
                 return;
             }
         }
+    }
+
+    /// Records a `super` or a `new.target` in this scope and all of its outer scopes.
+    pub(crate) fn mark_super_or_new_target(&self) {
+        self.chain()
+            .take_while(|scope| !scope.inner.super_or_new_target.replace(true))
+            .for_each(drop);
+    }
+
+    /// Returns `false` if there is no `super` or `new.target` anywhere inside of this scope.
+    pub(crate) fn may_contain_super_or_new_target(&self) -> bool {
+        self.inner.super_or_new_target.get()
     }
 
     /// Creates a mutable binding.

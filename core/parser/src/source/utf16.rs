@@ -37,6 +37,7 @@ impl<'a> UTF16Input<'a> {
 
 impl ReadChar for UTF16Input<'_> {
     /// Retrieves the next unchecked char in u32 code point.
+    #[inline]
     fn next_char(&mut self) -> io::Result<Option<u32>> {
         let Some(u1) = self.input.get(self.index).copied() else {
             return Ok(None);
@@ -52,6 +53,15 @@ impl ReadChar for UTF16Input<'_> {
         Ok(Some(self.handle_surrogate_pair(u1)))
     }
 
+    #[inline]
+    fn peek_ascii(&self) -> Option<u8> {
+        self.input
+            .get(self.index)
+            .and_then(|&unit| u8::try_from(unit).ok())
+            .filter(u8::is_ascii)
+    }
+
+    #[inline]
     fn take_ascii_while<F>(&mut self, pred: F, out: &mut Vec<u16>)
     where
         F: Fn(u8) -> bool,

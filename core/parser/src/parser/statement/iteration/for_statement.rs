@@ -111,6 +111,7 @@ where
         let init = match cursor.peek(0, interner).or_abrupt()?.kind().clone() {
             TokenKind::Keyword((Keyword::Var, _)) => {
                 cursor.advance(interner);
+                cursor.tally_mut().vars += 1;
                 Some(
                     VariableDeclarationList::new(false, self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?
@@ -210,6 +211,7 @@ where
 
                 let position = cursor.peek(0, interner).or_abrupt()?.span().start();
 
+                let tally = cursor.tally();
                 let body = Statement::new(self.allow_yield, self.allow_await, self.allow_return)
                     .parse(cursor, interner)?;
 
@@ -226,7 +228,11 @@ where
                     // It is a Syntax Error if the BoundNames of ForDeclaration contains "let".
                     // It is a Syntax Error if any element of the BoundNames of ForDeclaration also occurs in the VarDeclaredNames of Statement.
                     // It is a Syntax Error if the BoundNames of ForDeclaration contains any duplicate entries.
-                    let vars = var_declared_names(&body);
+                    let vars = if cursor.tally().vars == tally.vars {
+                        FxHashSet::default()
+                    } else {
+                        var_declared_names(&body)
+                    };
                     let mut names = FxHashSet::default();
                     for name in bound_names(&init) {
                         if name == Sym::LET {
@@ -297,6 +303,7 @@ where
 
         let position = cursor.peek(0, interner).or_abrupt()?.span().start();
 
+        let tally = cursor.tally();
         let body = Statement::new(self.allow_yield, self.allow_await, self.allow_return)
             .parse(cursor, interner)?;
 
@@ -309,7 +316,11 @@ where
         // LexicalDeclaration also occurs in the VarDeclaredNames of Statement.
         // Note: only applies to lexical bindings.
         if let Some(ForLoopInitializer::Lexical(initializer)) = &init {
-            let vars = var_declared_names(&body);
+            let vars = if cursor.tally().vars == tally.vars {
+                FxHashSet::default()
+            } else {
+                var_declared_names(&body)
+            };
             for name in bound_names(initializer.declaration()) {
                 if vars.contains(&name) {
                     return Err(Error::general(

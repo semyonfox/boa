@@ -107,9 +107,15 @@ impl<R: ReadChar> Cursor<R> {
     }
 
     /// Peeks the next UTF-8 character in u32 code point.
+    #[inline]
     pub(super) fn peek_char(&mut self) -> Result<Option<u32>, Error> {
         if let Some(c) = self.peeked[0] {
             return Ok(Some(c));
+        }
+
+        // Leaving the character in the input makes taking it cheaper.
+        if let Some(b) = self.iter.peek_ascii() {
+            return Ok(Some(b.into()));
         }
 
         let next = self.iter.next_char()?;
@@ -213,14 +219,32 @@ impl<R: ReadChar> Cursor<R> {
     }
 
     /// Retrieves the next UTF-8 character.
+    #[inline]
     pub(crate) fn next_char(&mut self) -> Result<Option<u32>, Error> {
-        let ch = if let Some(c) = self.peeked[0] {
-            self.peeked[0] = None;
-            self.peeked.rotate_left(1);
-            Some(c)
-        } else {
-            self.iter.next_char()?
+        if self.peeked[0].is_none()
+            && let Some(b) = self.iter.peek_ascii()
+            && !matches!(b, b'\n' | b'\r')
+        {
+            self.iter.next_char()?;
+            self.source_collector.collect_code_point(b.into());
+            self.next_column();
+            return Ok(Some(b.into()));
+        }
+
+        self.next_char_slow()
+    }
+
+    /// Takes the next character without adding it to the source text or moving the position.
+    fn next_uncollected(&mut self) -> Result<Option<u32>, Error> {
+        let Some(c) = self.peeked[0].take() else {
+            return self.iter.next_char();
         };
+        self.peeked.rotate_left(1);
+        Ok(Some(c))
+    }
+
+    fn next_char_slow(&mut self) -> Result<Option<u32>, Error> {
+        let ch = self.next_uncollected()?;
 
         if let Some(ch) = ch {
             self.source_collector.collect_code_point(ch);
@@ -231,8 +255,7 @@ impl<R: ReadChar> Cursor<R> {
                 // Try to take a newline if it's next, for windows "\r\n" newlines
                 // Otherwise, treat as a Mac OS9 bare '\r' newline
                 if self.peek_char()? == Some(0xA) {
-                    self.peeked[0] = None;
-                    self.peeked.rotate_left(1);
+                    self.next_uncollected()?;
                     self.source_collector.collect_code_point(0xA);
                 }
                 self.next_line();

@@ -103,14 +103,20 @@ impl<'context> Optimizer<'context> {
     }
 
     /// Run the constant folding optimization on an expression.
+    ///
+    /// Returns `false` if there is nothing for the strength reduction to do afterwards.
     fn run_constant_folding_pass(&mut self, expr: &mut Expression) -> bool {
         self.statistics.constant_folding_run_count += 1;
 
-        let mut has_changes = false;
+        let mut may_reduce = false;
         for _ in 0..Self::MAX_PASS_ITERATIONS {
             self.statistics.constant_folding_pass_count += 1;
             let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                ConstantFolding::fold_expression(expr, self.context)
+                let action = ConstantFolding::fold_expression(expr, self.context);
+                // every expression that is left in the end was kept at least once
+                may_reduce |=
+                    matches!(action, PassAction::Keep) && StrengthReduction::may_reduce(expr);
+                action
             });
             // NOTE: postoder traversal is optimal for constant folding,
             // since it evaluates the tree bottom-up.
@@ -118,9 +124,8 @@ impl<'context> Optimizer<'context> {
             if !walker.changed() {
                 break;
             }
-            has_changes = true;
         }
-        has_changes
+        may_reduce
     }
 
     /// Maximum number of iterations for optimization passes.
@@ -128,10 +133,9 @@ impl<'context> Optimizer<'context> {
     const MAX_PASS_ITERATIONS: usize = 10;
 
     /// Run the strength reduction optimization on an expression.
-    fn run_strength_reduction_pass(&mut self, expr: &mut Expression) -> bool {
+    fn run_strength_reduction_pass(&mut self, expr: &mut Expression) {
         self.statistics.strength_reduction_run_count += 1;
 
-        let mut has_changes = false;
         for _ in 0..Self::MAX_PASS_ITERATIONS {
             self.statistics.strength_reduction_pass_count += 1;
             let mut walker = Walker::new(|expr| -> PassAction<Expression> {
@@ -141,25 +145,27 @@ impl<'context> Optimizer<'context> {
             if !walker.changed() {
                 break;
             }
-            has_changes = true;
         }
-        has_changes
     }
 
     fn run_all(&mut self, expr: &mut Expression) {
-        if self
+        let may_reduce = !self
             .context
             .optimizer_options()
             .contains(OptimizerOptions::CONSTANT_FOLDING)
-        {
-            self.run_constant_folding_pass(expr);
-        }
+            || self.run_constant_folding_pass(expr);
         if self
             .context
             .optimizer_options()
             .contains(OptimizerOptions::STRENGTH_REDUCTION)
         {
-            self.run_strength_reduction_pass(expr);
+            if may_reduce {
+                self.run_strength_reduction_pass(expr);
+            } else {
+                // one run with a single pass that doesn't find anything
+                self.statistics.strength_reduction_run_count += 1;
+                self.statistics.strength_reduction_pass_count += 1;
+            }
         }
     }
 
