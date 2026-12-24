@@ -1,5 +1,5 @@
 use crate::vm::opcode::RegisterOperand;
-use std::{collections::BTreeSet, mem::forget};
+use std::mem::forget;
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy)]
@@ -79,10 +79,39 @@ impl Drop for Register {
 #[derive(Debug, Default)]
 pub(crate) struct RegisterAllocator {
     registers: Vec<RegisterEntry>,
-    /// Indices of the registers that are not in use.
-    ///
-    /// Kept sorted so that the lowest free register is always reused first.
-    free: BTreeSet<u32>,
+    free: FreeRegisters,
+}
+
+/// The registers that are not in use, as a bit set.
+#[derive(Debug, Default)]
+struct FreeRegisters {
+    words: Vec<u64>,
+    /// All the words before this one are zero.
+    first: usize,
+}
+
+impl FreeRegisters {
+    fn insert(&mut self, index: u32) {
+        let word = index as usize / 64;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (index % 64);
+        self.first = self.first.min(word);
+    }
+
+    /// Takes the lowest register, so that the ones in use stay close together.
+    fn pop_first(&mut self) -> Option<u32> {
+        while let Some(word) = self.words.get_mut(self.first) {
+            if *word != 0 {
+                let bit = word.trailing_zeros();
+                *word &= *word - 1;
+                return Some(self.first as u32 * 64 + bit);
+            }
+            self.first += 1;
+        }
+        None
+    }
 }
 
 impl RegisterAllocator {

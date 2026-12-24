@@ -38,6 +38,12 @@ impl<R> Cursor<R> {
         self.source_collector.cur_linear_position()
     }
 
+    /// Gets the source text from `start` up to the current position.
+    #[inline]
+    pub(super) fn source_from(&self, start: LinearPosition) -> &[u16] {
+        self.source_collector.get_code_points_from_pos(start)
+    }
+
     pub(super) fn take_source(&mut self) -> SourceText {
         let replace_with = SourceText::with_capacity(0);
         std::mem::replace(&mut self.source_collector, replace_with)
