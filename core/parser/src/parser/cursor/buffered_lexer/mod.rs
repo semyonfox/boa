@@ -144,17 +144,18 @@ where
             .as_ref()
             .is_some_and(|token| matches!(token.kind(), TokenKind::LineTerminator));
 
-        self.peeked[self.write_index] = loop {
+        let slot = &mut self.peeked[self.write_index];
+        loop {
             if after_line_terminator {
                 self.lexer.skip_html_close(interner)?;
             }
-            let next = self.lexer.next_no_skip(interner)?;
-            match next.as_ref().map(Token::kind) {
+            self.lexer.next_no_skip(slot, interner)?;
+            match slot.as_ref().map(Token::kind) {
                 Some(TokenKind::LineTerminator) if after_line_terminator => { /* skip */ }
                 Some(TokenKind::Comment) => { /* skip */ }
-                _ => break next,
+                _ => break,
             }
-        };
+        }
 
         self.write_index = (self.write_index + 1) % PEEK_BUF_SIZE;
         debug_assert_ne!(

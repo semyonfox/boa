@@ -513,7 +513,7 @@ impl ByteCompiler<'_> {
             let spanned_source_text = SpannedSourceText::new(self.source_text(), func_span);
 
             let code = FunctionCompiler::new(spanned_source_text)
-                .name(name.sym().to_js_string(self.interner()))
+                .name(self.names.get(name.sym()))
                 .generator(generator)
                 .r#async(r#async)
                 .strict(self.strict())
@@ -526,7 +526,7 @@ impl ByteCompiler<'_> {
                     self.lexical_scope.clone(),
                     &scopes,
                     contains_direct_eval,
-                    self.interner,
+                    self.names,
                 );
 
             // Ensures global functions are printed when generating the global flowgraph.
@@ -786,7 +786,7 @@ impl ByteCompiler<'_> {
             let spanned_source_text = SpannedSourceText::new(self.source_text(), func_span);
 
             let code = FunctionCompiler::new(spanned_source_text)
-                .name(name.sym().to_js_string(self.interner()))
+                .name(self.names.get(name.sym()))
                 .generator(generator)
                 .r#async(r#async)
                 .strict(self.strict())
@@ -799,7 +799,7 @@ impl ByteCompiler<'_> {
                     self.lexical_scope.clone(),
                     &scopes,
                     contains_direct_eval,
-                    self.interner,
+                    self.names,
                 );
 
             // b. Let fo be InstantiateFunctionObject of f with arguments lexEnv and privateEnv.

@@ -62,6 +62,12 @@ trait Tokenizer<R> {
         R: ReadChar;
 }
 
+/// Puts a token in the slot that it was asked for.
+fn fill(slot: &mut Option<Token>, token: Result<Token, Error>) -> Result<(), Error> {
+    *slot = Some(token?);
+    Ok(())
+}
+
 /// Lexer or tokenizer for the Boa JavaScript Engine.
 #[derive(Debug)]
 pub struct Lexer<R> {
@@ -219,20 +225,25 @@ impl<R> Lexer<R> {
         Ok(())
     }
 
-    /// Retrieves the next token from the lexer.
+    /// Puts the next token from the lexer in `slot`, or `None` at the end of the input.
+    ///
+    /// Tokens are built in place because there are so many of them that moving them is noticeable.
     ///
     /// # Errors
     ///
     /// Will return `Err` on invalid tokens and invalid reads of the bytes being lexed.
-    // We intentionally don't implement Iterator trait as Result<Option> is cleaner to handle.
-    #[inline]
-    pub(crate) fn next_no_skip(&mut self, interner: &mut Interner) -> Result<Option<Token>, Error>
+    pub(crate) fn next_no_skip(
+        &mut self,
+        slot: &mut Option<Token>,
+        interner: &mut Interner,
+    ) -> Result<(), Error>
     where
         R: ReadChar,
     {
         let mut start = self.cursor.pos_group();
         let Some(mut next_ch) = self.cursor.next_char()? else {
-            return Ok(None);
+            *slot = None;
+            return Ok(());
         };
 
         // If the goal symbol is HashbangOrRegExp, then we need to check if the next token is a hashbang comment.
@@ -241,7 +252,8 @@ impl<R> Lexer<R> {
             self.set_goal(InputElement::RegExp);
             if next_ch == 0x23 && self.cursor.peek_char()? == Some(0x21) {
                 let _token = HashbangComment.lex(&mut self.cursor, start, interner);
-                return self.next(interner);
+                *slot = self.next(interner)?;
+                return Ok(());
             }
         }
 
@@ -251,7 +263,8 @@ impl<R> Lexer<R> {
                 self.cursor.take_ascii_while(is_ascii_whitespace);
                 start = self.cursor.pos_group();
                 let Some(next) = self.cursor.next_char()? else {
-                    return Ok(None);
+                    *slot = None;
+                    return Ok(());
                 };
                 if !is_whitespace(next) {
                     next_ch = next;
@@ -261,24 +274,17 @@ impl<R> Lexer<R> {
         }
 
         if let Ok(c) = char::try_from(next_ch) {
-            let token = match c {
-                '\r' | '\n' | '\u{2028}' | '\u{2029}' => Ok(Token::new_by_position_group(
-                    TokenKind::LineTerminator,
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                '"' | '\'' => StringLiteral::new(c).lex(&mut self.cursor, start, interner),
-                '`' => TemplateLiteral.lex(&mut self.cursor, start, interner),
-                ';' => Ok(Token::new_by_position_group(
-                    Punctuator::Semicolon.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                ':' => Ok(Token::new_by_position_group(
-                    Punctuator::Colon.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
+            let kind = match c {
+                '\r' | '\n' | '\u{2028}' | '\u{2029}' => TokenKind::LineTerminator,
+                '"' | '\'' => {
+                    return fill(
+                        slot,
+                        StringLiteral::new(c).lex(&mut self.cursor, start, interner),
+                    );
+                }
+                '`' => return fill(slot, TemplateLiteral.lex(&mut self.cursor, start, interner)),
+                ';' => Punctuator::Semicolon.into(),
+                ':' => Punctuator::Colon.into(),
                 '.' => {
                     if self
                         .cursor
@@ -286,51 +292,26 @@ impl<R> Lexer<R> {
                         .as_ref()
                         .is_some_and(|c| (0x30..=0x39/* 0..=9 */).contains(c))
                     {
-                        NumberLiteral::new(b'.').lex(&mut self.cursor, start, interner)
-                    } else {
-                        SpreadLiteral::new().lex(&mut self.cursor, start, interner)
+                        let mut number = NumberLiteral::new(b'.');
+                        return fill(slot, number.lex(&mut self.cursor, start, interner));
                     }
+                    SpreadLiteral::new().lex(&mut self.cursor)?.into()
                 }
-                '(' => Ok(Token::new_by_position_group(
-                    Punctuator::OpenParen.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                ')' => Ok(Token::new_by_position_group(
-                    Punctuator::CloseParen.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                ',' => Ok(Token::new_by_position_group(
-                    Punctuator::Comma.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                '{' => Ok(Token::new_by_position_group(
-                    Punctuator::OpenBlock.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                '}' => Ok(Token::new_by_position_group(
-                    Punctuator::CloseBlock.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                '[' => Ok(Token::new_by_position_group(
-                    Punctuator::OpenBracket.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
-                ']' => Ok(Token::new_by_position_group(
-                    Punctuator::CloseBracket.into(),
-                    start,
-                    self.cursor.pos_group(),
-                )),
+                '(' => Punctuator::OpenParen.into(),
+                ')' => Punctuator::CloseParen.into(),
+                ',' => Punctuator::Comma.into(),
+                '{' => Punctuator::OpenBlock.into(),
+                '}' => Punctuator::CloseBlock.into(),
+                '[' => Punctuator::OpenBracket.into(),
+                ']' => Punctuator::CloseBracket.into(),
                 '#' => {
                     self.has_private_identifiers = true;
-                    PrivateIdentifier::new().lex(&mut self.cursor, start, interner)
+                    return fill(
+                        slot,
+                        PrivateIdentifier::new().lex(&mut self.cursor, start, interner),
+                    );
                 }
-                '/' => self.lex_slash_token(start, interner, false),
+                '/' => return fill(slot, self.lex_slash_token(start, interner, false)),
                 #[cfg(feature = "annex-b")]
                 // <!--
                 '<' if !self.module()
@@ -341,29 +322,39 @@ impl<R> Lexer<R> {
                     let _next = self.cursor.next_char();
                     let _next = self.cursor.next_char();
                     let start = self.cursor.pos_group();
-                    SingleLineComment.lex(&mut self.cursor, start, interner)
+                    return fill(
+                        slot,
+                        SingleLineComment.lex(&mut self.cursor, start, interner),
+                    );
                 }
                 #[allow(clippy::cast_possible_truncation)]
                 '=' | '*' | '+' | '-' | '%' | '|' | '&' | '^' | '<' | '>' | '!' | '~' | '?' => {
-                    Operator::new(next_ch as u8).lex(&mut self.cursor, start, interner)
+                    Operator::new(next_ch as u8)
+                        .lex(&mut self.cursor, start)?
+                        .into()
                 }
                 '\\' if self.cursor.peek_char()? == Some(0x0075 /* u */) => {
-                    Identifier::new(c).lex(&mut self.cursor, start, interner)
+                    Identifier::new(c).lex(&mut self.cursor, start, interner)?
                 }
                 #[allow(clippy::cast_possible_truncation)]
                 _ if c.is_ascii_digit() => {
-                    NumberLiteral::new(next_ch as u8).lex(&mut self.cursor, start, interner)
+                    return fill(
+                        slot,
+                        NumberLiteral::new(next_ch as u8).lex(&mut self.cursor, start, interner),
+                    );
                 }
                 _ if Identifier::is_identifier_start(c as u32) => {
-                    Identifier::new(c).lex(&mut self.cursor, start, interner)
+                    Identifier::new(c).lex(&mut self.cursor, start, interner)?
                 }
                 _ => {
                     let details = format!("unexpected '{c}'");
-                    Err(Error::syntax(details, start.position()))
+                    return Err(Error::syntax(details, start.position()));
                 }
-            }?;
+            };
 
-            Ok(Some(token))
+            let end = self.cursor.pos_group();
+            *slot = Some(Token::new_by_position_group(kind, start, end));
+            Ok(())
         } else {
             Err(Error::syntax(
                 format!(
@@ -387,13 +378,11 @@ impl<R> Lexer<R> {
     where
         R: ReadChar,
     {
+        let mut next = None;
         loop {
-            let Some(next) = self.next_no_skip(interner)? else {
-                return Ok(None);
-            };
-
-            if next.kind() != &TokenKind::Comment {
-                return Ok(Some(next));
+            self.next_no_skip(&mut next, interner)?;
+            if !matches!(next.as_ref().map(Token::kind), Some(TokenKind::Comment)) {
+                return Ok(next);
             }
         }
     }

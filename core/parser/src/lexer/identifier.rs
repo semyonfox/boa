@@ -1,8 +1,6 @@
 //! This module implements lexing for identifiers (foo, myvar, etc.) used in ECMAScript.
 
-use crate::lexer::{
-    Cursor, Error, StringLiteral, Token, TokenKind, Tokenizer, token::ContainsEscapeSequence,
-};
+use crate::lexer::{Cursor, Error, StringLiteral, TokenKind, token::ContainsEscapeSequence};
 use crate::source::ReadChar;
 use boa_ast::PositionGroup;
 use boa_interner::Interner;
@@ -72,13 +70,14 @@ impl Identifier {
     }
 }
 
-impl<R> Tokenizer<R> for Identifier {
-    fn lex(
-        &mut self,
+impl Identifier {
+    /// Takes the rest of the identifier, keyword or literal from the cursor.
+    pub(super) fn lex<R>(
+        self,
         cursor: &mut Cursor<R>,
         start_pos: PositionGroup,
         interner: &mut Interner,
-    ) -> Result<Token, Error>
+    ) -> Result<TokenKind, Error>
     where
         R: ReadChar,
     {
@@ -112,11 +111,7 @@ impl<R> Tokenizer<R> for Identifier {
         };
         cursor.name_buffer = buffer;
 
-        Ok(Token::new_by_position_group(
-            token_kind,
-            start_pos,
-            cursor.pos_group(),
-        ))
+        Ok(token_kind)
     }
 }
 

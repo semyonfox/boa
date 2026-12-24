@@ -7,7 +7,7 @@ use crate::{
     scope::Scope,
     scope_analyzer::{
         EvalDeclarationBindings, analyze_binding_escapes, collect_bindings,
-        eval_declaration_instantiation_scope, optimize_scope_indices,
+        eval_declaration_instantiation_scope,
     },
     visitor::{VisitWith, Visitor, VisitorMut},
 };
@@ -58,9 +58,9 @@ impl Script {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        collect_bindings(self, self.strict(), false, scope, interner)?;
+        let scopes = collect_bindings(self, self.strict(), false, scope, interner)?;
         analyze_binding_escapes(self, false, scope.clone(), interner)?;
-        optimize_scope_indices(self, scope);
+        scopes.optimize_indices();
         Ok(())
     }
 
@@ -86,9 +86,8 @@ impl Script {
             interner,
         )?;
 
-        if let Err(reason) = collect_bindings(self, strict, true, lexical_scope, interner) {
-            return Err(format!("Failed to analyze scope: {reason}"));
-        }
+        let scopes = collect_bindings(self, strict, true, lexical_scope, interner)
+            .map_err(|reason| format!("Failed to analyze scope: {reason}"))?;
         if let Err(reason) = analyze_binding_escapes(self, true, lexical_scope.clone(), interner) {
             return Err(format!("Failed to analyze scope: {reason}"));
         }
@@ -97,7 +96,7 @@ impl Script {
         lexical_scope.escape_all_bindings();
         variable_scope.reorder_binding_indices();
         lexical_scope.reorder_binding_indices();
-        optimize_scope_indices(self, lexical_scope);
+        scopes.optimize_indices();
 
         Ok(bindings)
     }
@@ -186,9 +185,9 @@ impl Module {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        collect_bindings(self, true, false, scope, interner)?;
+        let scopes = collect_bindings(self, true, false, scope, interner)?;
         analyze_binding_escapes(self, false, scope.clone(), interner)?;
-        optimize_scope_indices(self, &self.scope.clone());
+        scopes.optimize_indices();
 
         Ok(())
     }

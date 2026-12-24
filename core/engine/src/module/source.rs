@@ -29,7 +29,7 @@ use crate::{
     Context, JsArgs, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue,
     NativeFunction, SpannedSourceText,
     builtins::{Promise, promise::PromiseCapability},
-    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString},
+    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, Names, ToJsString},
     environments::{DeclarativeEnvironment, EnvironmentStack},
     job::NativeAsyncJob,
     js_string,
@@ -1645,6 +1645,7 @@ impl SourceTextModule {
         let env = source.scope().clone();
 
         let spanned_source_text = SpannedSourceText::new_source_only(source_text.clone());
+        let names = Names::new(context.interner());
         let mut compiler = ByteCompiler::new(
             js_string!("<main>"),
             true,
@@ -1653,7 +1654,7 @@ impl SourceTextModule {
             source.scope().clone(),
             self.code.has_tla,
             false,
-            context.interner_mut(),
+            &names,
             false,
             spanned_source_text,
             self.code.path.clone().into(),

@@ -37,7 +37,7 @@ impl ByteCompiler<'_> {
     fn compile_literal(&mut self, lit: &AstLiteral, dst: &Register) {
         match lit.kind() {
             AstLiteralKind::String(v) => {
-                self.emit_store_literal(Literal::String(v.to_js_string(self.interner())), dst);
+                self.emit_store_literal(Literal::String(self.names.get(*v)), dst);
             }
             AstLiteralKind::Int(v) => self.emit_store_integer(*v, dst),
             AstLiteralKind::Num(v) => self.emit_store_rational(*v, dst),

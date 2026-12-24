@@ -17,7 +17,7 @@ use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsResult, JsString, JsValue, Module, SpannedSourceText,
-    bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
+    bytecompiler::{ByteCompiler, Names, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
     realm::Realm,
@@ -189,6 +189,7 @@ impl Script {
 
             let spanned_source_text = SpannedSourceText::new_source_only(self.get_source());
 
+            let names = Names::new(context.interner());
             let mut compiler = ByteCompiler::new(
                 js_string!("<main>"),
                 source.strict(),
@@ -197,7 +198,7 @@ impl Script {
                 self.inner.realm.scope().clone(),
                 false,
                 false,
-                context.interner_mut(),
+                &names,
                 false,
                 spanned_source_text,
                 self.path().map(Path::to_owned).into(),

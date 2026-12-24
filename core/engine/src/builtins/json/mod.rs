@@ -26,7 +26,7 @@ use crate::JsExpect;
 use crate::{
     Context, JsArgs, JsBigInt, JsData, JsResult, JsString, JsValue, SpannedSourceText,
     builtins::BuiltInObject,
-    bytecompiler::ByteCompiler,
+    bytecompiler::{ByteCompiler, Names},
     context::intrinsics::Intrinsics,
     error::JsNativeError,
     js_string,
@@ -296,6 +296,7 @@ impl Json {
             let spanned_source_text = SpannedSourceText::new_source_only(
                 crate::spanned_source_text::SourceText::new(source_text),
             );
+            let names = Names::new(context.interner());
             let mut compiler = ByteCompiler::new(
                 js_string!("<json>"),
                 script.strict(),
@@ -304,7 +305,7 @@ impl Json {
                 context.realm().scope().clone(),
                 false,
                 false,
-                context.interner_mut(),
+                &names,
                 in_with,
                 spanned_source_text,
                 SourcePath::Json,

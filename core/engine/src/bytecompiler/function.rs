@@ -1,7 +1,7 @@
 use crate::{
     JsString, SpannedSourceText,
     builtins::function::{ThisMode, arguments::MappedArguments},
-    bytecompiler::ByteCompiler,
+    bytecompiler::{ByteCompiler, Names},
     js_string,
     vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
 };
@@ -10,7 +10,6 @@ use boa_ast::{
     scope::{FunctionScopes, Scope},
 };
 use boa_gc::Gc;
-use boa_interner::Interner;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.
 #[derive(Debug, Clone)]
@@ -121,7 +120,7 @@ impl FunctionCompiler {
         lexical_environment: Scope,
         scopes: &FunctionScopes,
         contains_direct_eval: bool,
-        interner: &mut Interner,
+        names: &Names<'_>,
     ) -> Gc<CodeBlock> {
         self.strict = self.strict || body.strict();
 
@@ -135,7 +134,7 @@ impl FunctionCompiler {
             lexical_environment,
             self.r#async,
             self.generator,
-            interner,
+            names,
             self.in_with,
             self.spanned_source_text,
             self.source_path,

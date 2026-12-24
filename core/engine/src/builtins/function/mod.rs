@@ -16,7 +16,7 @@ use crate::{
     builtins::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, OrdinaryObject,
     },
-    bytecompiler::FunctionCompiler,
+    bytecompiler::{FunctionCompiler, Names},
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     environments::{EnvironmentStack, FunctionSlots, PrivateEnvironment, ThisBindingStatus},
     error::JsNativeError,
@@ -676,7 +676,7 @@ impl BuiltInFunctionObject {
                 context.realm().scope().clone(),
                 function.scopes(),
                 function.contains_direct_eval(),
-                context.interner_mut(),
+                &Names::new(context.interner()),
             );
 
         let saved = context.vm.frame_mut().environments.pop_to_global();

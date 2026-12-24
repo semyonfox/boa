@@ -12,7 +12,7 @@
 use crate::{
     Context, JsArgs, JsExpect, JsResult, JsString, JsValue, SpannedSourceText,
     builtins::{BuiltInObject, function::OrdinaryFunction},
-    bytecompiler::{ByteCompiler, prepare_eval_declaration_instantiation},
+    bytecompiler::{ByteCompiler, Names, prepare_eval_declaration_instantiation},
     context::intrinsics::Intrinsics,
     environments::SavedEnvironments,
     error::JsNativeError,
@@ -274,6 +274,7 @@ impl Eval {
         let source_text = SourceText::new(source);
         let spanned_source_text = SpannedSourceText::new_source_only(source_text);
 
+        let names = Names::new(context.interner());
         let mut compiler = ByteCompiler::new(
             js_string!("<eval>"),
             body.strict(),
@@ -282,7 +283,7 @@ impl Eval {
             lexical_scope.clone(),
             false,
             false,
-            context.interner_mut(),
+            &names,
             in_with,
             spanned_source_text,
             // TODO: Could give more information from previous shadow stack.

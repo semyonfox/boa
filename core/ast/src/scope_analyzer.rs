@@ -47,7 +47,7 @@ pub(crate) fn collect_bindings<'a, N>(
     eval: bool,
     scope: &Scope,
     interner: &Interner,
-) -> Result<(), &'static str>
+) -> Result<CollectedScopes, &'static str>
 where
     &'a mut N: Into<NodeRefMut<'a>>,
 {
@@ -56,10 +56,11 @@ where
         eval,
         in_arrow: false,
         scope: scope.clone(),
+        scopes: CollectedScopes::default(),
         interner,
     };
     match visitor.visit(node) {
-        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Continue(()) => Ok(visitor.scopes),
         ControlFlow::Break(reason) => Err(reason),
     }
 }
@@ -582,6 +583,7 @@ struct BindingCollectorVisitor<'interner> {
     strict: bool,
     eval: bool,
     scope: Scope,
+    scopes: CollectedScopes,
     in_arrow: bool,
     interner: &'interner Interner,
 }
@@ -630,6 +632,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -646,6 +649,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -662,6 +666,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -678,6 +683,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -699,6 +705,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             name,
             &mut node.name_scope,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -720,6 +727,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             name,
             &mut node.name_scope,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -741,6 +749,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             name,
             &mut node.name_scope,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -762,6 +771,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             name,
             &mut node.name_scope,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -778,6 +788,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             true,
         )
     }
@@ -794,6 +805,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             true,
         )
     }
@@ -802,7 +814,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         &mut self,
         node: &'ast mut ClassDeclaration,
     ) -> ControlFlow<Self::BreakTy> {
-        let mut name_scope = Scope::new(self.scope.clone(), false);
+        let mut name_scope = self.new_scope(false, ScopeKind::Elidable);
         let name = node.name().to_js_string(self.interner);
         name_scope.create_immutable_binding(name, true);
         std::mem::swap(&mut self.scope, &mut name_scope);
@@ -810,7 +822,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             self.visit_expression_mut(super_ref)?;
         }
         if let Some(constructor) = &mut node.constructor {
-            self.visit_function_expression_mut(constructor)?;
+            self.visit_constructor(constructor)?;
         }
         for element in &mut *node.elements {
             self.visit_class_element_mut(element)?;
@@ -828,7 +840,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         if let Some(name) = node.name
             && node.name_scope.is_some()
         {
-            let mut scope = Scope::new(self.scope.clone(), false);
+            let mut scope = self.new_scope(false, ScopeKind::Elidable);
             let name = name.to_js_string(self.interner);
             scope.create_immutable_binding(name, true);
             node.name_scope = Some(scope.clone());
@@ -840,7 +852,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             self.visit_expression_mut(super_ref)?;
         }
         if let Some(constructor) = &mut node.constructor {
-            self.visit_function_expression_mut(constructor)?;
+            self.visit_constructor(constructor)?;
         }
         for element in &mut *node.elements {
             self.visit_class_element_mut(element)?;
@@ -865,12 +877,13 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                     None,
                     &mut None,
                     strict,
+                    node.contains_direct_eval,
                     false,
                 )
             }
             ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
                 self.visit_property_name_mut(&mut field.name)?;
-                let mut scope = Scope::new(self.scope.clone(), true);
+                let mut scope = self.new_scope(true, ScopeKind::Required);
                 std::mem::swap(&mut self.scope, &mut scope);
                 if let Some(e) = &mut field.initializer {
                     self.visit_expression_mut(e)?;
@@ -881,7 +894,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             }
             ClassElement::PrivateFieldDefinition(field)
             | ClassElement::PrivateStaticFieldDefinition(field) => {
-                let mut scope = Scope::new(self.scope.clone(), true);
+                let mut scope = self.new_scope(true, ScopeKind::Required);
                 std::mem::swap(&mut self.scope, &mut scope);
                 if let Some(e) = &mut field.initializer {
                     self.visit_expression_mut(e)?;
@@ -899,6 +912,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                     None,
                     &mut None,
                     strict,
+                    true,
                     false,
                 )
             }
@@ -923,6 +937,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             None,
             &mut None,
             strict,
+            node.contains_direct_eval,
             false,
         )
     }
@@ -930,6 +945,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     fn visit_block_mut(&mut self, node: &'ast mut Block) -> ControlFlow<Self::BreakTy> {
         let mut scope = block_declaration_instantiation(node, self.scope.clone(), self.interner);
         if let Some(scope) = &mut scope {
+            self.scopes.0.push((scope.clone(), ScopeKind::Elidable));
             std::mem::swap(&mut self.scope, scope);
         }
         self.visit_statement_list_mut(&mut node.statements)?;
@@ -944,6 +960,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         self.visit_expression_mut(&mut node.val)?;
         let mut scope = block_declaration_instantiation(node, self.scope.clone(), self.interner);
         if let Some(scope) = &mut scope {
+            self.scopes.0.push((scope.clone(), ScopeKind::Elidable));
             std::mem::swap(&mut self.scope, scope);
         }
         for case in &mut *node.cases {
@@ -958,7 +975,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
 
     fn visit_with_mut(&mut self, node: &'ast mut With) -> ControlFlow<Self::BreakTy> {
         self.visit_expression_mut(&mut node.expression)?;
-        let mut scope = Scope::new(self.scope.clone(), false);
+        let mut scope = self.new_scope(false, ScopeKind::Required);
         std::mem::swap(&mut self.scope, &mut scope);
         self.visit_statement_mut(&mut node.statement)?;
         std::mem::swap(&mut self.scope, &mut scope);
@@ -967,7 +984,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     }
 
     fn visit_catch_mut(&mut self, node: &'ast mut Catch) -> ControlFlow<Self::BreakTy> {
-        let mut scope = Scope::new(self.scope.clone(), false);
+        let mut scope = self.new_scope(false, ScopeKind::Elidable);
         if let Some(binding) = node.parameter() {
             match binding {
                 Binding::Identifier(ident) => {
@@ -995,7 +1012,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     fn visit_for_loop_mut(&mut self, node: &'ast mut ForLoop) -> ControlFlow<Self::BreakTy> {
         let scope = match &mut node.inner.init {
             Some(ForLoopInitializer::Lexical(decl)) => {
-                let mut scope = Scope::new(self.scope.clone(), false);
+                let mut scope = self.new_scope(false, ScopeKind::Elidable);
                 let names = bound_names(&decl.declaration);
                 if decl.declaration.is_const() {
                     for name in &names {
@@ -1039,7 +1056,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         if initializer_bound_names.is_empty() {
             self.visit_expression_mut(&mut node.target)?;
         } else {
-            let mut scope = Scope::new(self.scope.clone(), false);
+            let mut scope = self.new_scope(false, ScopeKind::Elidable);
             for name in &initializer_bound_names {
                 let name = name.to_js_string(self.interner);
                 drop(scope.create_mutable_binding(name, false));
@@ -1051,7 +1068,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         }
         let scope = match node.initializer() {
             IterableLoopInitializer::Let(declaration) => {
-                let scope = Scope::new(self.scope.clone(), false);
+                let scope = self.new_scope(false, ScopeKind::Elidable);
                 match declaration {
                     Binding::Identifier(ident) => {
                         let ident = ident.to_js_string(self.interner);
@@ -1067,7 +1084,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                 Some(scope)
             }
             IterableLoopInitializer::Const(declaration) => {
-                let scope = Scope::new(self.scope.clone(), false);
+                let scope = self.new_scope(false, ScopeKind::Elidable);
                 match declaration {
                     Binding::Identifier(ident) => {
                         let ident = ident.to_js_string(self.interner);
@@ -1106,7 +1123,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         if initializer_bound_names.is_empty() {
             self.visit_expression_mut(&mut node.iterable)?;
         } else {
-            let mut scope = Scope::new(self.scope.clone(), false);
+            let mut scope = self.new_scope(false, ScopeKind::Elidable);
             for name in &initializer_bound_names {
                 let name = name.to_js_string(self.interner);
                 drop(scope.create_mutable_binding(name, false));
@@ -1118,7 +1135,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         }
         let scope = match node.initializer() {
             IterableLoopInitializer::Let(declaration) => {
-                let scope = Scope::new(self.scope.clone(), false);
+                let scope = self.new_scope(false, ScopeKind::Elidable);
                 match declaration {
                     Binding::Identifier(ident) => {
                         let ident = ident.to_js_string(self.interner);
@@ -1134,7 +1151,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                 Some(scope)
             }
             IterableLoopInitializer::Const(declaration) => {
-                let scope = Scope::new(self.scope.clone(), false);
+                let scope = self.new_scope(false, ScopeKind::Elidable);
                 match declaration {
                     Binding::Identifier(ident) => {
                         let ident = ident.to_js_string(self.interner);
@@ -1190,6 +1207,28 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
 }
 
 impl BindingCollectorVisitor<'_> {
+    fn new_scope(&mut self, function: bool, kind: ScopeKind) -> Scope {
+        let scope = Scope::new(self.scope.clone(), function);
+        self.scopes.0.push((scope.clone(), kind));
+        scope
+    }
+
+    /// Visits the constructor of a class, which always has a function scope.
+    fn visit_constructor(&mut self, node: &mut FunctionExpression) -> ControlFlow<&'static str> {
+        let name = node.name().filter(|_| node.has_binding_identifier);
+        let strict = node.body.strict();
+        self.visit_function_like(
+            &mut node.body,
+            &mut node.parameters,
+            &mut node.scopes,
+            name,
+            &mut node.name_scope,
+            strict,
+            true,
+            false,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn visit_function_like(
         &mut self,
@@ -1199,6 +1238,7 @@ impl BindingCollectorVisitor<'_> {
         name: Option<Identifier>,
         name_scope: &mut Option<Scope>,
         strict: bool,
+        requires_function_scope: bool,
         arrow: bool,
     ) -> ControlFlow<&'static str> {
         let strict = self.strict || strict;
@@ -1206,7 +1246,7 @@ impl BindingCollectorVisitor<'_> {
         self.in_arrow = arrow;
 
         let function_scope = if let Some(name) = name {
-            let scope = Scope::new(self.scope.clone(), false);
+            let scope = self.new_scope(false, ScopeKind::Elidable);
             let name = name.to_js_string(self.interner);
             scope.create_immutable_binding(name, strict);
             *name_scope = Some(scope.clone());
@@ -1224,6 +1264,26 @@ impl BindingCollectorVisitor<'_> {
             self.interner,
         );
 
+        let function_scope_index = self.scopes.0.len();
+        let kind = match (requires_function_scope, arrow) {
+            (true, _) => ScopeKind::Required,
+            (false, true) => ScopeKind::Elidable,
+            (false, false) => ScopeKind::Function,
+        };
+        self.scopes
+            .0
+            .push((function_scopes.function_scope().clone(), kind));
+        self.scopes.0.extend(
+            [
+                &function_scopes.parameters_eval_scope,
+                &function_scopes.parameters_scope,
+                &function_scopes.lexical_scope,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|scope| (scope.clone(), ScopeKind::Elidable)),
+        );
+
         let mut params_scope = function_scopes.parameter_scope();
         let mut body_scope = function_scopes.body_scope();
 
@@ -1235,6 +1295,17 @@ impl BindingCollectorVisitor<'_> {
         self.visit_function_body_mut(body)?;
         std::mem::swap(&mut self.scope, &mut body_scope);
 
+        if !arrow
+            && function_scopes
+                .function_scope()
+                .may_contain_super_or_new_target()
+            && [ContainsSymbol::Super, ContainsSymbol::NewTarget]
+                .into_iter()
+                .any(|symbol| contains(&*parameters, symbol) || contains(&*body, symbol))
+        {
+            self.scopes.0[function_scope_index].1 = ScopeKind::Required;
+        }
+
         *scopes = function_scopes;
 
         self.in_arrow = old_in_arrow;
@@ -1243,510 +1314,45 @@ impl BindingCollectorVisitor<'_> {
     }
 }
 
-/// Optimize scope indices when scopes only contain local bindings.
-pub(crate) fn optimize_scope_indices<'a, N>(node: &'a mut N, scope: &Scope)
-where
-    &'a mut N: Into<NodeRefMut<'a>>,
-{
-    let mut visitor = ScopeIndexVisitor {
-        index: scope.scope_index(),
-    };
-    let _ = visitor.visit(node.into());
+/// Which scopes need an environment at runtime.
+#[derive(Clone, Copy)]
+enum ScopeKind {
+    /// Not needed if all of its bindings are local.
+    Elidable,
+    /// Always needed.
+    Required,
+    /// The outermost scope of a function that isn't an arrow function, which is also needed if its
+    /// `this` escapes.
+    Function,
 }
 
-/// Like [`optimize_scope_indices`] but for a [`FunctionExpression`] compiled
-/// by the `Function` constructor with `force_function_scope = true`.
-///
-/// The `Function` constructor always pushes a function scope at runtime, so
-/// the optimizer must account for that even when the function scope would
-/// otherwise be elided.
-pub(crate) fn optimize_scope_indices_function_constructor(
-    node: &mut FunctionExpression,
-    scope: &Scope,
-) {
-    let mut visitor = ScopeIndexVisitor {
-        index: scope.scope_index(),
-    };
-    let _ = visitor.visit_function_like(
-        &mut node.body,
-        &mut node.parameters,
-        &mut node.scopes,
-        &mut node.name_scope,
-        false,
-        // Always force the function scope for the Function constructor.
-        true,
-    );
-}
+/// The scopes that were created for a node, with outer scopes before the ones they contain.
+#[derive(Default)]
+pub(crate) struct CollectedScopes(Vec<(Scope, ScopeKind)>);
 
-struct ScopeIndexVisitor {
-    index: u32,
-}
+impl CollectedScopes {
+    /// Sets the final index of all the scopes, not counting the ones that only have local bindings.
+    pub(crate) fn optimize_indices(&self) {
+        for (scope, kind) in &self.0 {
+            let required = match kind {
+                ScopeKind::Elidable => false,
+                ScopeKind::Required => true,
+                ScopeKind::Function => scope.escaped_this(),
+            } || !scope.all_bindings_local();
 
-impl<'ast> VisitorMut<'ast> for ScopeIndexVisitor {
-    type BreakTy = ();
-
-    fn visit_function_declaration_mut(
-        &mut self,
-        node: &'ast mut FunctionDeclaration,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_generator_declaration_mut(
-        &mut self,
-        node: &'ast mut GeneratorDeclaration,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_async_function_declaration_mut(
-        &mut self,
-        node: &'ast mut AsyncFunctionDeclaration,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_async_generator_declaration_mut(
-        &mut self,
-        node: &'ast mut AsyncGeneratorDeclaration,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_function_expression_mut(
-        &mut self,
-        node: &'ast mut FunctionExpression,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut node.name_scope,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_generator_expression_mut(
-        &mut self,
-        node: &'ast mut GeneratorExpression,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut node.name_scope,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_async_function_expression_mut(
-        &mut self,
-        node: &'ast mut AsyncFunctionExpression,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut node.name_scope,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_async_generator_expression_mut(
-        &mut self,
-        node: &'ast mut AsyncGeneratorExpression,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut node.name_scope,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_arrow_function_mut(
-        &mut self,
-        node: &'ast mut ArrowFunction,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            true,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_async_arrow_function_mut(
-        &mut self,
-        node: &'ast mut AsyncArrowFunction,
-    ) -> ControlFlow<Self::BreakTy> {
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            true,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_class_declaration_mut(
-        &mut self,
-        node: &'ast mut ClassDeclaration,
-    ) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        if !node.name_scope.all_bindings_local() {
-            self.index += 1;
-        }
-        node.name_scope.set_index(self.index);
-        if let Some(super_ref) = &mut node.super_ref {
-            self.visit_expression_mut(super_ref)?;
-        }
-        if let Some(constructor) = &mut node.constructor {
-            let node = constructor;
-            self.visit_function_like(
-                &mut node.body,
-                &mut node.parameters,
-                &mut node.scopes,
-                &mut node.name_scope,
-                false,
-                true,
-            )?;
-        }
-        for element in &mut *node.elements {
-            self.visit_class_element_mut(element)?;
-        }
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_class_expression_mut(
-        &mut self,
-        node: &'ast mut ClassExpression,
-    ) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        if let Some(scope) = &node.name_scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        if let Some(super_ref) = &mut node.super_ref {
-            self.visit_expression_mut(super_ref)?;
-        }
-        if let Some(constructor) = &mut node.constructor {
-            self.visit_function_like(
-                &mut constructor.body,
-                &mut constructor.parameters,
-                &mut constructor.scopes,
-                &mut constructor.name_scope,
-                false,
-                true,
-            )?;
-        }
-        for element in &mut *node.elements {
-            self.visit_class_element_mut(element)?;
-        }
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_class_element_mut(
-        &mut self,
-        node: &'ast mut ClassElement,
-    ) -> ControlFlow<Self::BreakTy> {
-        match node {
-            ClassElement::MethodDefinition(node) => {
-                let contains_direct_eval = node.contains_direct_eval();
-                self.visit_function_like(
-                    &mut node.body,
-                    &mut node.parameters,
-                    &mut node.scopes,
-                    &mut None,
-                    false,
-                    contains_direct_eval,
-                )
-            }
-            ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
-                self.visit_property_name_mut(&mut field.name)?;
-                let index = self.index;
-                self.index += 1;
-                field.scope.set_index(self.index);
-                if let Some(e) = &mut field.initializer {
-                    self.visit_expression_mut(e)?;
-                }
-                self.index = index;
-                ControlFlow::Continue(())
-            }
-            ClassElement::PrivateFieldDefinition(field)
-            | ClassElement::PrivateStaticFieldDefinition(field) => {
-                let index = self.index;
-                self.index += 1;
-                field.scope.set_index(self.index);
-                if let Some(e) = &mut field.initializer {
-                    self.visit_expression_mut(e)?;
-                }
-                self.index = index;
-                ControlFlow::Continue(())
-            }
-            ClassElement::StaticBlock(node) => self.visit_function_like(
-                &mut node.body,
-                &mut FormalParameterList::default(),
-                &mut node.scopes,
-                &mut None,
-                false,
-                true,
-            ),
+            let outer = scope.outer().map_or(0, Scope::scope_index);
+            scope.set_index(outer + u32::from(required));
+            scope.set_required(required);
         }
     }
 
-    fn visit_object_method_definition_mut(
-        &mut self,
-        node: &'ast mut ObjectMethodDefinition,
-    ) -> ControlFlow<Self::BreakTy> {
-        match &mut node.name {
-            PropertyName::Literal(_) => {}
-            PropertyName::Computed(name) => {
-                self.visit_expression_mut(name)?;
-            }
+    /// The `Function` constructor always pushes a function scope at runtime, even when it would
+    /// otherwise be elided.
+    pub(crate) fn require_outermost_function(&mut self) {
+        let function = |(scope, _): &&mut (Scope, _)| scope.is_function();
+        if let Some((_, kind)) = self.0.iter_mut().find(function) {
+            *kind = ScopeKind::Required;
         }
-        let contains_direct_eval = node.contains_direct_eval();
-        self.visit_function_like(
-            &mut node.body,
-            &mut node.parameters,
-            &mut node.scopes,
-            &mut None,
-            false,
-            contains_direct_eval,
-        )
-    }
-
-    fn visit_block_mut(&mut self, node: &'ast mut Block) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        if let Some(scope) = &node.scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        self.visit_statement_list_mut(&mut node.statements)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_switch_mut(&mut self, node: &'ast mut Switch) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        self.visit_expression_mut(&mut node.val)?;
-        if let Some(scope) = &node.scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        for case in &mut *node.cases {
-            self.visit_case_mut(case)?;
-        }
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_with_mut(&mut self, node: &'ast mut With) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        self.visit_expression_mut(&mut node.expression)?;
-        self.index += 1;
-        node.scope.set_index(self.index);
-        self.visit_statement_mut(&mut node.statement)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_catch_mut(&mut self, node: &'ast mut Catch) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        if !node.scope.all_bindings_local() {
-            self.index += 1;
-        }
-        node.scope.set_index(self.index);
-        if let Some(binding) = &mut node.parameter {
-            self.visit_binding_mut(binding)?;
-        }
-        self.visit_block_mut(&mut node.block)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_for_loop_mut(&mut self, node: &'ast mut ForLoop) -> ControlFlow<Self::BreakTy> {
-        let index = self.index;
-        if let Some(ForLoopInitializer::Lexical(decl)) = &mut node.inner.init {
-            if !decl.scope.all_bindings_local() {
-                self.index += 1;
-            }
-            decl.scope.set_index(self.index);
-        }
-        if let Some(fli) = &mut node.inner.init {
-            self.visit_for_loop_initializer_mut(fli)?;
-        }
-        if let Some(expr) = &mut node.inner.condition {
-            self.visit_expression_mut(expr)?;
-        }
-        if let Some(expr) = &mut node.inner.final_expr {
-            self.visit_expression_mut(expr)?;
-        }
-        self.visit_statement_mut(&mut node.inner.body)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_for_in_loop_mut(&mut self, node: &'ast mut ForInLoop) -> ControlFlow<Self::BreakTy> {
-        {
-            let index = self.index;
-            if let Some(scope) = &node.target_scope {
-                if !scope.all_bindings_local() {
-                    self.index += 1;
-                }
-                scope.set_index(self.index);
-            }
-            self.visit_expression_mut(&mut node.target)?;
-            self.index = index;
-        }
-        let index = self.index;
-        if let Some(scope) = &node.scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        self.visit_iterable_loop_initializer_mut(&mut node.initializer)?;
-        self.visit_statement_mut(&mut node.body)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-
-    fn visit_for_of_loop_mut(&mut self, node: &'ast mut ForOfLoop) -> ControlFlow<Self::BreakTy> {
-        {
-            let index = self.index;
-            if let Some(scope) = &node.iterable_scope {
-                if !scope.all_bindings_local() {
-                    self.index += 1;
-                }
-                scope.set_index(self.index);
-            }
-            self.visit_expression_mut(&mut node.iterable)?;
-            self.index = index;
-        }
-        let index = self.index;
-        if let Some(scope) = &node.scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        self.visit_iterable_loop_initializer_mut(&mut node.init)?;
-        self.visit_statement_mut(&mut node.body)?;
-        self.index = index;
-        ControlFlow::Continue(())
-    }
-}
-
-impl ScopeIndexVisitor {
-    fn visit_function_like(
-        &mut self,
-        body: &mut FunctionBody,
-        parameters: &mut FormalParameterList,
-        scopes: &mut FunctionScopes,
-        name_scope: &mut Option<Scope>,
-        arrow: bool,
-        force_function_scope: bool,
-    ) -> ControlFlow<()> {
-        let index = self.index;
-        if let Some(scope) = name_scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-
-        if force_function_scope || !scopes.function_scope().all_bindings_local() {
-            scopes.requires_function_scope = true;
-            self.index += 1;
-        } else if !arrow {
-            assert!(scopes.function_scope().is_function());
-            scopes.requires_function_scope = scopes.function_scope().escaped_this()
-                || (scopes.function_scope().may_contain_super_or_new_target()
-                    && (contains(parameters, ContainsSymbol::Super)
-                        || contains(body, ContainsSymbol::Super)
-                        || contains(parameters, ContainsSymbol::NewTarget)
-                        || contains(body, ContainsSymbol::NewTarget)));
-            self.index += u32::from(scopes.requires_function_scope);
-        }
-
-        scopes.function_scope.set_index(self.index);
-        if let Some(scope) = &scopes.parameters_eval_scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        self.visit_formal_parameter_list_mut(parameters)?;
-        if let Some(scope) = &scopes.parameters_scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        if let Some(scope) = &scopes.lexical_scope {
-            if !scope.all_bindings_local() {
-                self.index += 1;
-            }
-            scope.set_index(self.index);
-        }
-        self.visit_function_body_mut(body)?;
-        self.index = index;
-        ControlFlow::Continue(())
     }
 }
 
@@ -1911,7 +1517,6 @@ fn function_declaration_instantiation(
         parameters_scope: None,
         lexical_scope: None,
         mapped_arguments_object: false,
-        requires_function_scope: false,
     };
 
     // 1. Let calleeContext be the running execution context.

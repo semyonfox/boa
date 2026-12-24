@@ -36,7 +36,7 @@ mod utils;
 
 use std::{
     borrow::{Borrow, BorrowMut},
-    cell::Cell,
+    cell::{Cell, RefCell},
     ops::{Deref, DerefMut},
 };
 
@@ -107,6 +107,33 @@ impl ToJsString for Sym {
         } else {
             js_string!(utf16)
         }
+    }
+}
+
+/// The interned names of a source, together with the strings that were created for them.
+///
+/// Most names are used by more than one function. Sharing the strings between the code blocks saves
+/// both the time to create them again and the memory for the copies.
+#[derive(Debug)]
+pub(crate) struct Names<'a> {
+    interner: &'a Interner,
+    strings: RefCell<FxHashMap<Sym, JsString>>,
+}
+
+impl<'a> Names<'a> {
+    pub(crate) fn new(interner: &'a Interner) -> Self {
+        Self {
+            interner,
+            strings: RefCell::default(),
+        }
+    }
+
+    fn get(&self, sym: Sym) -> JsString {
+        self.strings
+            .borrow_mut()
+            .entry(sym)
+            .or_insert_with(|| sym.to_js_string(self.interner))
+            .clone()
     }
 }
 
@@ -567,7 +594,7 @@ pub struct ByteCompiler<'ctx> {
     /// Used to determine if a we emitted a `CreateUnmappedArgumentsObject` opcode
     pub(crate) emitted_mapped_arguments_object_opcode: bool,
 
-    pub(crate) interner: &'ctx mut Interner,
+    pub(crate) names: &'ctx Names<'ctx>,
     spanned_source_text: SpannedSourceText,
 
     pub(crate) global_lexs: Vec<u32>,
@@ -614,7 +641,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         lexical_scope: Scope,
         is_async: bool,
         is_generator: bool,
-        interner: &'ctx mut Interner,
+        names: &'ctx Names<'ctx>,
         in_with: bool,
         spanned_source_text: SpannedSourceText,
         source_path: SourcePath,
@@ -686,7 +713,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             json_parse,
             variable_scope,
             lexical_scope,
-            interner,
+            names,
             spanned_source_text,
             source_path,
 
@@ -722,7 +749,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     pub(crate) fn interner(&self) -> &Interner {
-        self.interner
+        self.names.interner
     }
 
     /// Returns the register used to hold an explicit `return` value while
@@ -759,7 +786,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
 
         let index = self.constants.len() as u32;
-        let string = name.to_js_string(self.interner());
+        let string = self.names.get(name);
         self.constants.push(Constant::String(string));
         self.names_map.insert(name, index);
         index
@@ -2481,7 +2508,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         } = function;
 
         let name = if let Some(name) = name {
-            Some(name.sym().to_js_string(self.interner()))
+            Some(self.names.get(name.sym()))
         } else {
             Some(js_string!())
         };
@@ -2504,7 +2531,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.lexical_scope.clone(),
                 scopes,
                 function.contains_direct_eval,
-                self.interner,
+                self.names,
             );
 
         self.push_function_to_constants(code)
@@ -2556,7 +2583,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         } = function;
 
         let name = if let Some(name) = name {
-            let name = name.sym().to_js_string(self.interner());
+            let name = self.names.get(name.sym());
             match kind {
                 MethodKind::Ordinary => Some(name),
                 MethodKind::Get => Some(js_string!(js_str!("get "), &name)),
@@ -2585,7 +2612,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.lexical_scope.clone(),
                 scopes,
                 function.contains_direct_eval,
-                self.interner,
+                self.names,
             );
 
         let index = self.push_function_to_constants(code);
@@ -2611,7 +2638,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         } = function;
 
         let name = if let Some(name) = name {
-            Some(name.sym().to_js_string(self.interner()))
+            Some(self.names.get(name.sym()))
         } else {
             Some(js_string!())
         };
@@ -2635,7 +2662,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.lexical_scope.clone(),
                 scopes,
                 function.contains_direct_eval,
-                self.interner,
+                self.names,
             );
 
         let index = self.push_function_to_constants(code);

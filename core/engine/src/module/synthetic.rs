@@ -6,7 +6,7 @@ use super::{BindingName, ResolveExportError, ResolvedBinding};
 use crate::{
     Context, JsExpect, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     builtins::promise::ResolvingFunctions,
-    bytecompiler::ByteCompiler,
+    bytecompiler::{ByteCompiler, Names},
     class::{Class, ClassBuilder},
     environments::{DeclarativeEnvironment, EnvironmentStack},
     js_string,
@@ -308,6 +308,7 @@ impl SyntheticModule {
 
         // TODO: A bit of a hack to be able to pass the currently active runnable without an
         // available codeblock to execute.
+        let names = Names::new(context.interner());
         let compiler = ByteCompiler::new(
             js_string!("<synthetic>"),
             true,
@@ -316,7 +317,7 @@ impl SyntheticModule {
             module_scope.clone(),
             false,
             false,
-            context.interner_mut(),
+            &names,
             false,
             // A synthetic module does not contain `SourceText`
             SpannedSourceText::new_empty(),

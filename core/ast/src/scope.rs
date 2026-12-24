@@ -212,6 +212,8 @@ pub(crate) struct Inner {
     this_escaped: Cell<bool>,
     // Is there any `super` or `new.target` in this scope or in the ones nested in it.
     super_or_new_target: Cell<bool>,
+    // Is an environment needed for this scope at runtime. Only set by the scope analysis.
+    required: Cell<bool>,
 
     context: Rc<ScopeContext>,
 }
@@ -230,6 +232,7 @@ impl Scope {
                 function: true,
                 this_escaped: Cell::new(false),
                 super_or_new_target: Cell::new(false),
+                required: Cell::new(false),
                 context: Rc::default(),
             }),
         }
@@ -247,6 +250,7 @@ impl Scope {
                 function,
                 this_escaped: Cell::new(false),
                 super_or_new_target: Cell::new(false),
+                required: Cell::new(false),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -481,6 +485,10 @@ impl Scope {
                 return;
             }
         }
+    }
+
+    pub(crate) fn set_required(&self, required: bool) {
+        self.inner.required.set(required);
     }
 
     /// Records a `super` or a `new.target` in this scope and all of its outer scopes.
@@ -774,7 +782,6 @@ pub struct FunctionScopes {
     pub(crate) parameters_scope: Option<Scope>,
     pub(crate) lexical_scope: Option<Scope>,
     pub(crate) mapped_arguments_object: bool,
-    pub(crate) requires_function_scope: bool,
 }
 
 impl FunctionScopes {
@@ -815,7 +822,7 @@ impl FunctionScopes {
     /// Check if the creation of the function scope is required.
     #[must_use]
     pub fn requires_function_scope(&self) -> bool {
-        self.requires_function_scope
+        self.function_scope.inner.required.get()
     }
 
     /// Returns the parameters eval scope for this function.
@@ -896,7 +903,6 @@ impl<'a> arbitrary::Arbitrary<'a> for FunctionScopes {
             parameters_scope: None,
             lexical_scope: None,
             mapped_arguments_object: false,
-            requires_function_scope: false,
         })
     }
 }
