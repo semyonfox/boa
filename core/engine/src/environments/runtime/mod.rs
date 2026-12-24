@@ -484,7 +484,7 @@ impl Context {
                 Environment::Declarative(env) => {
                     if env.poisoned() || deleted_binding {
                         if let Some(env) = env.kind().as_function()
-                            && let Some(b) = env.compile().get_binding(locator.name())
+                            && let Some(b) = env.compile().get_binding(&*locator)
                         {
                             if env.is_deleted_binding(b.binding_index()) {
                                 continue;
@@ -520,7 +520,7 @@ impl Context {
         {
             let mut scope = function_env.compile().outer();
             while let Some(current_scope) = scope {
-                if let Some(binding) = current_scope.get_binding(locator.name()) {
+                if let Some(binding) = current_scope.get_binding(&*locator) {
                     locator.set_scope(binding.scope());
                     locator.set_binding_index(binding.binding_index());
                     return Ok(());
@@ -535,7 +535,7 @@ impl Context {
 
         if global
             && self.realm().environment().poisoned()
-            && let Some(b) = self.realm().scope().get_binding(locator.name())
+            && let Some(b) = self.realm().scope().get_binding(&*locator)
         {
             locator.set_scope(b.scope());
             locator.set_binding_index(b.binding_index());

@@ -208,7 +208,7 @@ impl ByteCompiler<'_> {
         let mut static_elements = Vec::new();
 
         if let Some(scope) = class.name_scope {
-            let binding = scope.get_identifier_reference(class_name.clone());
+            let binding = scope.get_identifier_reference(&class_name);
             let index = self.insert_binding(binding);
             self.emit_binding_access(
                 BindingAccessOpcode::PutLexicalValue,

@@ -1,6 +1,4 @@
-use crate::bytecompiler::{
-    Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register, ToJsString,
-};
+use crate::bytecompiler::{Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register};
 use boa_ast::{
     expression::{
         access::{PropertyAccess, PropertyAccessField},
@@ -23,10 +21,7 @@ impl ByteCompiler<'_> {
 
         match Access::from_update_target(update.target()) {
             Access::Variable { name } => {
-                let name = name.to_js_string(compiler.interner());
-                let binding = compiler
-                    .lexical_scope
-                    .get_identifier_reference(name.clone());
+                let binding = compiler.resolve_identifier(name);
                 let is_lexical = binding.is_lexical();
                 let index = compiler.get_binding(&binding);
 
@@ -46,7 +41,7 @@ impl ByteCompiler<'_> {
                 if is_lexical
                     && compiler
                         .lexical_scope
-                        .set_mutable_binding(name.clone())
+                        .set_mutable_binding(binding.locator())
                         .is_ok()
                     && let BindingKind::Local(Some(local_reg)) = &index
                 {
@@ -101,7 +96,10 @@ impl ByteCompiler<'_> {
                 }
 
                 if is_lexical {
-                    match compiler.lexical_scope.set_mutable_binding(name.clone()) {
+                    match compiler
+                        .lexical_scope
+                        .set_mutable_binding(binding.locator())
+                    {
                         Ok(binding) => {
                             // Resolve without initializing. `insert_binding` would allocate a
                             // register for an uninitialized local and leave the TDZ.
@@ -113,7 +111,8 @@ impl ByteCompiler<'_> {
                             );
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
-                            let index = compiler.get_or_insert_string(name);
+                            let index =
+                                compiler.get_or_insert_string(binding.locator().name().clone());
                             compiler.bytecode.emit_throw_mutate_immutable(index.into());
                         }
                         Err(BindingLocatorError::Silent) => {}

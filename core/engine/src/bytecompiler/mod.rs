@@ -75,7 +75,9 @@ use boa_ast::{
     operations::returns_value,
     pattern::Pattern,
     property::MethodDefinitionKind,
-    scope::{BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, Scope},
+    scope::{
+        BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, NameRef, Scope,
+    },
 };
 use boa_gc::Gc;
 use boa_interner::{Interner, Sym};
@@ -777,13 +779,13 @@ impl<'ctx> ByteCompiler<'ctx> {
     #[inline]
     pub(crate) fn get_binding(&mut self, binding: &IdentifierReference) -> BindingKind {
         if binding.is_global_object() {
-            if let Some(index) = self.bindings_map.get(&binding.locator()) {
+            if let Some(index) = self.bindings_map.get(binding.locator()) {
                 return BindingKind::Global(*index);
             }
 
             let index = self.bindings.len() as u32;
             self.bindings.push(binding.locator().clone());
-            self.bindings_map.insert(binding.locator(), index);
+            self.bindings_map.insert(binding.locator().clone(), index);
             return BindingKind::Global(index);
         }
 
@@ -791,26 +793,26 @@ impl<'ctx> ByteCompiler<'ctx> {
             return BindingKind::Local(self.local_binding_registers.get(binding).copied());
         }
 
-        if let Some(index) = self.bindings_map.get(&binding.locator()) {
+        if let Some(index) = self.bindings_map.get(binding.locator()) {
             return BindingKind::Stack(*index);
         }
 
         let index = self.bindings.len() as u32;
         self.bindings.push(binding.locator().clone());
-        self.bindings_map.insert(binding.locator(), index);
+        self.bindings_map.insert(binding.locator().clone(), index);
         BindingKind::Stack(index)
     }
 
     #[inline]
     pub(crate) fn insert_binding(&mut self, binding: IdentifierReference) -> BindingKind {
         if binding.is_global_object() {
-            if let Some(index) = self.bindings_map.get(&binding.locator()) {
+            if let Some(index) = self.bindings_map.get(binding.locator()) {
                 return BindingKind::Global(*index);
             }
 
             let index = self.bindings.len() as u32;
             self.bindings.push(binding.locator().clone());
-            self.bindings_map.insert(binding.locator(), index);
+            self.bindings_map.insert(binding.locator().clone(), index);
             return BindingKind::Global(index);
         }
 
@@ -823,13 +825,13 @@ impl<'ctx> ByteCompiler<'ctx> {
             ));
         }
 
-        if let Some(index) = self.bindings_map.get(&binding.locator()) {
+        if let Some(index) = self.bindings_map.get(binding.locator()) {
             return BindingKind::Stack(*index);
         }
 
         let index = self.bindings.len() as u32;
         self.bindings.push(binding.locator().clone());
-        self.bindings_map.insert(binding.locator(), index);
+        self.bindings_map.insert(binding.locator().clone(), index);
         BindingKind::Stack(index)
     }
 
@@ -844,13 +846,13 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn emit_binding(&mut self, opcode: BindingOpcode, name: JsString, value: &Register) {
         match opcode {
             BindingOpcode::Var => {
-                let binding = self.variable_scope.get_identifier_reference(name);
+                let binding = self.variable_scope.get_identifier_reference(&name);
                 if !binding.locator().is_global() {
                     let index = self.insert_binding(binding);
                     self.emit_binding_access(BindingAccessOpcode::DefVar, &index, value);
                 }
             }
-            BindingOpcode::InitVar => match self.lexical_scope.set_mutable_binding(name.clone()) {
+            BindingOpcode::InitVar => match self.lexical_scope.set_mutable_binding(&name) {
                 Ok(binding) => {
                     let index = self.insert_binding(binding);
                     self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, value);
@@ -862,11 +864,11 @@ impl<'ctx> ByteCompiler<'ctx> {
                 Err(BindingLocatorError::Silent) => {}
             },
             BindingOpcode::InitLexical => {
-                let binding = self.lexical_scope.get_identifier_reference(name);
+                let binding = self.lexical_scope.get_identifier_reference(&name);
                 let index = self.insert_binding(binding);
                 self.emit_binding_access(BindingAccessOpcode::PutLexicalValue, &index, value);
             }
-            BindingOpcode::SetName => match self.lexical_scope.set_mutable_binding(name.clone()) {
+            BindingOpcode::SetName => match self.lexical_scope.set_mutable_binding(&name) {
                 Ok(binding) => {
                     // Resolve without initializing. `insert_binding` would allocate a
                     // register for an uninitialized local and leave the TDZ.
@@ -1321,8 +1323,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         match expr {
             Expression::Literal(_) => true,
             Expression::Identifier(name) => {
-                let name = self.resolve_identifier_expect(*name);
-                let binding = self.lexical_scope.get_identifier_reference(name.clone());
+                let binding = self.resolve_identifier(*name);
                 // Local bindings already use persistent registers directly
                 // in compile_expr_operand — hoisting would add a redundant Move.
                 if binding.local() {
@@ -1330,12 +1331,15 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
                 // Cached const bindings are already handled by compile_expr_operand
                 // without emitting code — hoisting would add a redundant Move.
-                if !self.in_with && self.const_binding_cache.contains_key(&binding.locator()) {
+                if !self.in_with && self.const_binding_cache.contains_key(binding.locator()) {
                     return false;
                 }
                 // Only hoist if the binding is immutable (const).
                 // Mutable bindings (let, var) can change between iterations.
-                matches!(self.lexical_scope.is_binding_mutable(&name), Some(false))
+                matches!(
+                    self.lexical_scope.is_binding_mutable(binding.locator()),
+                    Some(false)
+                )
             }
             _ => false,
         }
@@ -1451,8 +1455,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.patch_jump_with_target(label, target);
     }
 
-    fn resolve_identifier_expect(&self, identifier: Identifier) -> JsString {
-        identifier.to_js_string(self.interner())
+    /// Resolves an identifier from the current lexical scope outwards.
+    pub(crate) fn resolve_identifier(&self, identifier: Identifier) -> IdentifierReference {
+        self.lexical_scope
+            .get_identifier_reference(NameRef::from_sym(identifier.sym(), self.interner()))
     }
 
     fn super_(&mut self, this: &Register, super_: &Register) {
@@ -1486,11 +1492,10 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn access_get(&mut self, access: Access<'_>, dst: &Register) {
         match access {
             Access::Variable { name } => {
-                let name = self.resolve_identifier_expect(name);
-                let binding = self.lexical_scope.get_identifier_reference(name);
+                let binding = self.resolve_identifier(name);
                 let index = self.get_binding(&binding);
                 if !self.in_with
-                    && let Some(&cached_reg) = self.const_binding_cache.get(&binding.locator())
+                    && let Some(&cached_reg) = self.const_binding_cache.get(binding.locator())
                 {
                     self.bytecode.emit_move(dst.variable(), cached_reg.into());
                     return;
@@ -1579,8 +1584,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     {
         match access {
             Access::Variable { name } => {
-                let name = self.resolve_identifier_expect(name);
-                let binding = self.lexical_scope.get_identifier_reference(name.clone());
+                let binding = self.resolve_identifier(name);
                 let is_lexical = binding.is_lexical();
                 let index = self.get_binding(&binding);
 
@@ -1593,7 +1597,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let value = expr_fn(self);
 
                 if is_lexical {
-                    match self.lexical_scope.set_mutable_binding(name.clone()) {
+                    match self.lexical_scope.set_mutable_binding(binding.locator()) {
                         Ok(binding) => {
                             // Resolve without initializing. `insert_binding` would allocate a
                             // register for an uninitialized local and leave the TDZ.
@@ -1601,7 +1605,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(name);
+                            let index = self.get_or_insert_string(binding.locator().name().clone());
                             self.bytecode.emit_throw_mutate_immutable(index.into());
                         }
                         Err(BindingLocatorError::Silent) => {}
@@ -1724,8 +1728,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             },
             Access::Variable { name } => {
-                let name = name.to_js_string(self.interner());
-                let binding = self.lexical_scope.get_identifier_reference(name);
+                let binding = self.resolve_identifier(name);
                 let index = self.get_binding(&binding);
                 self.emit_binding_access(BindingAccessOpcode::DeleteName, &index, dst);
             }
@@ -1831,15 +1834,14 @@ impl<'ctx> ByteCompiler<'ctx> {
         inner_fn: impl FnOnce(&mut Self, RegisterOperand),
     ) {
         if let Expression::Identifier(name) = expr {
-            let name = self.resolve_identifier_expect(*name);
-            let binding = self.lexical_scope.get_identifier_reference(name);
+            let binding = self.resolve_identifier(*name);
             let index = self.get_binding(&binding);
             if let BindingKind::Local(Some(local_reg)) = &index {
                 inner_fn(self, RegisterOperand::from(*local_reg));
                 return;
             }
             if !self.in_with
-                && let Some(&cached_reg) = self.const_binding_cache.get(&binding.locator())
+                && let Some(&cached_reg) = self.const_binding_cache.get(binding.locator())
             {
                 inner_fn(self, cached_reg.into());
                 return;
@@ -2195,7 +2197,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 Binding::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner());
                     if let Some(expr) = variable.init() {
-                        let binding = self.lexical_scope.get_identifier_reference(ident.clone());
+                        let binding = self.lexical_scope.get_identifier_reference(&ident);
                         let index = self.insert_binding(binding);
                         let value = self.register_allocator.alloc();
                         self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, &value);
@@ -2233,8 +2235,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 for variable in decls.as_ref() {
                     match variable.binding() {
                         Binding::Identifier(ident) => {
-                            let ident = ident.to_js_string(self.interner());
-                            let binding = self.lexical_scope.get_identifier_reference(ident);
+                            let binding = self.resolve_identifier(*ident);
                             if binding.local() {
                                 // Pre-allocate the persistent register but do NOT
                                 // insert into local_binding_registers yet, so that
@@ -2287,8 +2288,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                             let init = variable
                                 .init()
                                 .expect("const declaration must have initializer");
-                            let binding =
-                                self.lexical_scope.get_identifier_reference(ident.clone());
+                            let binding = self.lexical_scope.get_identifier_reference(&ident);
                             if binding.local() {
                                 let reg = self.register_allocator.alloc_persistent();
                                 self.compile_expr(init, &reg);
@@ -2308,7 +2308,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                                 self.bytecode
                                     .emit_move(cache_reg.variable(), value.variable());
                                 self.const_binding_cache
-                                    .insert(binding.locator(), cache_reg.index());
+                                    .insert(binding.locator().clone(), cache_reg.index());
                                 self.register_allocator.dealloc(value);
                             }
                         }
@@ -2436,12 +2436,12 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let name = function.name();
                 if self.annex_b_function_names.contains(&name.sym()) {
                     let name = name.to_js_string(self.interner());
-                    let binding = self.lexical_scope.get_identifier_reference(name.clone());
+                    let binding = self.lexical_scope.get_identifier_reference(&name);
                     let index = self.get_binding(&binding);
 
                     let value = self.register_allocator.alloc();
                     self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
-                    match self.variable_scope.set_mutable_binding_var(name.clone()) {
+                    match self.variable_scope.set_mutable_binding_var(&name) {
                         Ok(binding) => {
                             let index = self.get_binding(&binding);
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, &value);
@@ -2683,8 +2683,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
 
                     if self.in_with {
-                        let name = self.resolve_identifier_expect(*ident);
-                        let binding = self.lexical_scope.get_identifier_reference(name);
+                        let binding = self.resolve_identifier(*ident);
                         let index = self.get_binding(&binding);
                         let index = match index {
                             BindingKind::Global(index) | BindingKind::Stack(index) => index,

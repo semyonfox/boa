@@ -308,7 +308,7 @@ fn can_correlate_binding_to_scope() {
     let _unused = child1.create_mutable_binding("x".into(), false);
 
     // WHEN
-    let binding = child2.get_identifier_reference("x".into());
+    let binding = child2.get_identifier_reference(&JsString::from("x"));
 
     // THEN
     assert_eq!(binding.locator().unique_scope_id(), child1.unique_id());

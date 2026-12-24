@@ -204,8 +204,7 @@ impl ByteCompiler<'_> {
         // directly into the binding's persistent register to avoid a Move.
         if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) = for_in_loop.initializer()
-            && let ident = ident.to_js_string(self.interner())
-            && let binding = self.lexical_scope.get_identifier_reference(ident)
+            && let binding = self.resolve_identifier(*ident)
             && binding.local()
         {
             let reg = self.register_allocator.alloc_persistent();
@@ -340,8 +339,7 @@ impl ByteCompiler<'_> {
         let handler_index = if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) =
             for_of_loop.initializer()
-            && let ident = ident.to_js_string(self.interner())
-            && let ident = self.lexical_scope.get_identifier_reference(ident)
+            && let ident = self.resolve_identifier(*ident)
             && ident.local()
         {
             let reg = self.register_allocator.alloc_persistent();
@@ -356,7 +354,7 @@ impl ByteCompiler<'_> {
             match for_of_loop.initializer() {
                 IterableLoopInitializer::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner());
-                    match self.lexical_scope.set_mutable_binding(ident.clone()) {
+                    match self.lexical_scope.set_mutable_binding(&ident) {
                         Ok(binding) => {
                             let index = self.insert_binding(binding);
                             self.emit_binding_access(

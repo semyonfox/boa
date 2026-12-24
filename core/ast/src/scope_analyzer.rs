@@ -22,7 +22,7 @@ use crate::{
         var_scoped_declarations,
     },
     property::PropertyName,
-    scope::{FunctionScopes, IdentifierReference, Scope},
+    scope::{FunctionScopes, IdentifierReference, NameRef, Scope},
     statement::{
         Block, Catch, ForInLoop, ForLoop, ForOfLoop, Switch, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
@@ -98,9 +98,9 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
     type BreakTy = &'static str;
 
     fn visit_identifier_mut(&mut self, node: &'ast mut Identifier) -> ControlFlow<Self::BreakTy> {
-        let name = node.to_js_string(self.interner);
+        let name = NameRef::from_sym(node.sym(), self.interner);
         self.scope
-            .access_binding(&name, self.direct_eval || self.with);
+            .access_binding(name, self.direct_eval || self.with);
         ControlFlow::Continue(())
     }
 
@@ -566,7 +566,7 @@ impl BindingEscapeAnalyzer<'_> {
             for name in parameter_names {
                 scopes
                     .parameter_scope()
-                    .access_binding(&name.to_js_string(self.interner), true);
+                    .access_binding(NameRef::from_sym(name, self.interner), true);
             }
         }
         scopes.reorder_binding_indices();
@@ -2344,7 +2344,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
             //    declaration so it doesn't need to be checked for var/let hoisting conflicts.
             // 2. For each element name of varNames, do
             for name in &var_names {
-                let name = interner.resolve_expect(*name).utf16().into();
+                let name: boa_string::JsString = interner.resolve_expect(*name).utf16().into();
 
                 // a. If ! thisEnv.HasBinding(name) is true, then
                 if this_env.has_binding(&name) {
@@ -2523,10 +2523,14 @@ pub(crate) fn eval_declaration_instantiation_scope(
             // iii. Else,
             if binding_exists {
                 // 1. Perform ! varEnv.SetMutableBinding(fn, fo, false).
-                let binding = var_env.set_mutable_binding(n).expect("must not fail");
+                let binding = var_env.set_mutable_binding(&n).expect("must not fail");
                 result.new_function_names.insert(
                     name,
-                    IdentifierReference::new(binding.locator(), !var_env.is_function(), true),
+                    IdentifierReference::new(
+                        binding.locator().clone(),
+                        !var_env.is_function(),
+                        true,
+                    ),
                 );
             } else {
                 // 1. NOTE: The following invocation cannot return an abrupt completion because of the validation preceding step 14.
@@ -2563,7 +2567,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 .get_binding_reference(&name)
                 .expect("binding must exist");
             result.declared_var_names.push(IdentifierReference::new(
-                binding.locator(),
+                binding.locator().clone(),
                 !var_env.is_function(),
                 true,
             ));

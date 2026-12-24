@@ -3,13 +3,14 @@
 //! Scopes are used to track the bindings of identifiers in the AST.
 
 use bitflags::bitflags;
-use boa_string::JsString;
-use indexmap::IndexMap;
+use boa_interner::{Interner, Sym};
+use boa_string::{JsStr, JsString};
+use indexmap::{Equivalent, IndexMap, map::Entry};
 use rustc_hash::FxHasher;
 use std::{
     cell::{Cell, RefCell},
     fmt::Debug,
-    hash::BuildHasherDefault,
+    hash::{BuildHasherDefault, Hash, Hasher},
     rc::Rc,
 };
 
@@ -48,8 +49,100 @@ struct Binding {
     flags: BindingFlags,
 }
 
+/// A borrowed binding name together with its hash.
+///
+/// Resolving a name walks up the scope chain, so hashing it once up front saves hashing it again in
+/// every scope on the way.
+#[derive(Clone, Copy, Debug)]
+pub struct NameRef<'a> {
+    name: JsStr<'a>,
+    hash: u32,
+}
+
+impl<'a> NameRef<'a> {
+    /// Creates a new name reference.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn new(name: JsStr<'a>) -> Self {
+        // `JsStr` hashes the same for both encodings
+        let mut hasher = FxHasher::default();
+        name.hash(&mut hasher);
+        Self {
+            name,
+            hash: hasher.finish() as u32,
+        }
+    }
+
+    /// Creates the name reference of an interned identifier, without allocating a string for it.
+    #[must_use]
+    pub fn from_sym(sym: Sym, interner: &'a Interner) -> Self {
+        let name = interner.resolve_expect(sym);
+        let utf16 = name.utf16();
+        Self::new(match name.utf8() {
+            // only ASCII has the same length in both encodings
+            Some(utf8) if utf8.len() == utf16.len() => JsStr::latin1(utf8.as_bytes()),
+            _ => JsStr::utf16(utf16),
+        })
+    }
+}
+
+impl<'a> From<&'a JsString> for NameRef<'a> {
+    fn from(name: &'a JsString) -> Self {
+        Self::new(name.as_str())
+    }
+}
+
+impl<'a> From<&'a BindingLocator> for NameRef<'a> {
+    fn from(locator: &'a BindingLocator) -> Self {
+        Self {
+            name: locator.name.as_str(),
+            hash: locator.name_hash,
+        }
+    }
+}
+
+impl Hash for NameRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u32(self.hash);
+    }
+}
+
+impl Equivalent<Name> for NameRef<'_> {
+    fn equivalent(&self, key: &Name) -> bool {
+        self.hash == key.hash && self.name == key.name.as_str()
+    }
+}
+
+/// The name of a binding together with its hash.
+#[derive(Clone, PartialEq, Eq)]
+struct Name {
+    hash: u32,
+    name: JsString,
+}
+
+impl Name {
+    fn new(name: JsString) -> Self {
+        Self {
+            hash: NameRef::from(&name).hash,
+            name,
+        }
+    }
+}
+
+impl Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.name.fmt(f)
+    }
+}
+
+impl Hash for Name {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u32(self.hash);
+    }
+}
+
 /// The bindings of a scope, in declaration order, indexed by name.
-type Bindings = IndexMap<JsString, Binding, BuildHasherDefault<FxHasher>>;
+type Bindings = IndexMap<Name, Binding, BuildHasherDefault<FxHasher>>;
 
 impl Binding {
     fn is_mutable(&self) -> bool {
@@ -173,40 +266,59 @@ impl Scope {
 
     /// Check if the scope has a lexical binding with the given name.
     #[must_use]
-    pub fn has_lex_binding(&self, name: &JsString) -> bool {
+    pub fn has_lex_binding<'a>(&self, name: impl Into<NameRef<'a>>) -> bool {
         self.inner
             .bindings
             .borrow()
-            .get(name)
+            .get(&name.into())
             .is_some_and(Binding::is_lex)
     }
 
     /// Check if the scope has a binding with the given name.
     #[must_use]
-    pub fn has_binding(&self, name: &JsString) -> bool {
-        self.inner.bindings.borrow().contains_key(name)
+    pub fn has_binding<'a>(&self, name: impl Into<NameRef<'a>>) -> bool {
+        self.inner.bindings.borrow().contains_key(&name.into())
+    }
+
+    /// Creates the locator for a binding of this scope.
+    fn locator(&self, name: &Name, binding: &Binding) -> BindingLocator {
+        BindingLocator {
+            name: name.name.clone(),
+            name_hash: name.hash,
+            scope: self.inner.index.get() + 1,
+            binding_index: binding.index,
+            unique_scope_id: self.inner.unique_id,
+        }
+    }
+
+    /// Creates the reference to a binding of this scope.
+    fn reference(&self, name: &Name, binding: &Binding) -> IdentifierReference {
+        IdentifierReference {
+            locator: self.locator(name, binding),
+            lexical: binding.is_lex(),
+            escapes: binding.escapes(),
+        }
+    }
+
+    /// Iterates over this scope and all of its outer scopes.
+    fn chain(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |scope| scope.outer())
     }
 
     /// Get the binding locator for a binding with the given name.
     /// Fall back to the global scope if the binding is not found.
     #[must_use]
-    pub fn get_identifier_reference(&self, name: JsString) -> IdentifierReference {
-        if let Some(binding) = self.inner.bindings.borrow().get(&name) {
-            IdentifierReference::new(
-                BindingLocator::declarative(
-                    name,
-                    self.inner.index.get(),
-                    binding.index,
-                    self.inner.unique_id,
-                ),
-                binding.is_lex(),
-                binding.escapes(),
-            )
-        } else if let Some(outer) = &self.inner.outer {
-            outer.get_identifier_reference(name)
-        } else {
-            IdentifierReference::new(BindingLocator::global(name), false, true)
+    pub fn get_identifier_reference<'a>(
+        &self,
+        name: impl Into<NameRef<'a>>,
+    ) -> IdentifierReference {
+        let name = name.into();
+        for scope in self.chain() {
+            if let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name) {
+                return scope.reference(name, binding);
+            }
         }
+        IdentifierReference::global(name)
     }
 
     /// Returns the number of bindings in this scope.
@@ -271,55 +383,41 @@ impl Scope {
     /// `Some(false)` for immutable bindings (`const`),
     /// or `None` if the binding is not found in this or any outer scope.
     #[must_use]
-    pub fn is_binding_mutable(&self, name: &JsString) -> Option<bool> {
-        if let Some(binding) = self.inner.bindings.borrow().get(name) {
-            Some(binding.is_mutable())
-        } else if let Some(outer) = &self.inner.outer {
-            outer.is_binding_mutable(name)
-        } else {
-            None
-        }
+    pub fn is_binding_mutable<'a>(&self, name: impl Into<NameRef<'a>>) -> Option<bool> {
+        let name = name.into();
+        self.chain()
+            .find_map(|scope| Some(scope.inner.bindings.borrow().get(&name)?.is_mutable()))
     }
 
     /// Get the locator for a binding name.
     #[must_use]
-    pub fn get_binding(&self, name: &JsString) -> Option<BindingLocator> {
-        self.inner.bindings.borrow().get(name).map(|binding| {
-            BindingLocator::declarative(
-                name.clone(),
-                self.inner.index.get(),
-                binding.index,
-                self.inner.unique_id,
-            )
-        })
+    pub fn get_binding<'a>(&self, name: impl Into<NameRef<'a>>) -> Option<BindingLocator> {
+        let bindings = self.inner.bindings.borrow();
+        let (_, name, binding) = bindings.get_full(&name.into())?;
+        Some(self.locator(name, binding))
     }
 
     /// Get the locator for a binding name.
     #[must_use]
-    pub fn get_binding_reference(&self, name: &JsString) -> Option<IdentifierReference> {
-        self.inner.bindings.borrow().get(name).map(|binding| {
-            IdentifierReference::new(
-                BindingLocator::declarative(
-                    name.clone(),
-                    self.inner.index.get(),
-                    binding.index,
-                    self.inner.unique_id,
-                ),
-                binding.is_lex(),
-                binding.escapes(),
-            )
-        })
+    pub fn get_binding_reference<'a>(
+        &self,
+        name: impl Into<NameRef<'a>>,
+    ) -> Option<IdentifierReference> {
+        let bindings = self.inner.bindings.borrow();
+        let (_, name, binding) = bindings.get_full(&name.into())?;
+        Some(self.reference(name, binding))
     }
 
     /// Simulate a binding access.
     ///
     /// - If the binding access crosses a function border, the binding is marked as escaping.
     /// - If the binding access is in an eval or with scope, the binding is marked as escaping.
-    pub fn access_binding(&self, name: &JsString, eval_or_with: bool) {
+    pub fn access_binding<'a>(&self, name: impl Into<NameRef<'a>>, eval_or_with: bool) {
+        let name = name.into();
         let mut crossed_function_border = false;
         let mut current = self;
         loop {
-            if let Some(binding) = current.inner.bindings.borrow_mut().get_mut(name) {
+            if let Some(binding) = current.inner.bindings.borrow_mut().get_mut(&name) {
                 binding.flags.insert(BindingFlags::ACCESSED);
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
@@ -363,87 +461,37 @@ impl Scope {
     #[allow(clippy::cast_possible_truncation)]
     pub fn create_mutable_binding(&self, name: JsString, function_scope: bool) -> BindingLocator {
         let mut bindings = self.inner.bindings.borrow_mut();
-        let binding_index = bindings.len() as u32;
-        if let Some(binding) = bindings.get(&name) {
-            return BindingLocator::declarative(
-                name,
-                self.inner.index.get(),
-                binding.index,
-                self.inner.unique_id,
-            );
-        }
         let mut flags = BindingFlags::MUTABLE;
         flags.set(BindingFlags::LEX, !function_scope);
         flags.set(BindingFlags::ESCAPES, self.is_global());
-        bindings.insert(
-            name.clone(),
-            Binding {
-                index: binding_index,
-                flags,
-            },
-        );
-        BindingLocator::declarative(
-            name,
-            self.inner.index.get(),
-            binding_index,
-            self.inner.unique_id,
-        )
+        let index = bindings.len() as u32;
+        let entry = bindings.entry(Name::new(name));
+        let name = entry.key().clone();
+        self.locator(&name, entry.or_insert(Binding { index, flags }))
     }
 
     /// Crate an immutable binding.
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn create_immutable_binding(&self, name: JsString, strict: bool) {
         let mut bindings = self.inner.bindings.borrow_mut();
-        if bindings.contains_key(&name) {
-            return;
+        let index = bindings.len() as u32;
+        if let Entry::Vacant(entry) = bindings.entry(Name::new(name)) {
+            let mut flags = BindingFlags::LEX;
+            flags.set(BindingFlags::STRICT, strict);
+            flags.set(BindingFlags::ESCAPES, self.is_global());
+            entry.insert(Binding { index, flags });
         }
-        let binding_index = bindings.len() as u32;
-        let mut flags = BindingFlags::LEX;
-        flags.set(BindingFlags::STRICT, strict);
-        flags.set(BindingFlags::ESCAPES, self.is_global());
-        bindings.insert(
-            name,
-            Binding {
-                index: binding_index,
-                flags,
-            },
-        );
     }
 
     /// Return the binding locator for a mutable binding.
     ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
-    pub fn set_mutable_binding(
+    pub fn set_mutable_binding<'a>(
         &self,
-        name: JsString,
+        name: impl Into<NameRef<'a>>,
     ) -> Result<IdentifierReference, BindingLocatorError> {
-        Ok(match self.inner.bindings.borrow().get(&name) {
-            Some(binding) if binding.is_mutable() => IdentifierReference::new(
-                BindingLocator::declarative(
-                    name,
-                    self.inner.index.get(),
-                    binding.index,
-                    self.inner.unique_id,
-                ),
-                binding.is_lex(),
-                binding.escapes(),
-            ),
-            Some(binding) if binding.is_strict() => {
-                return Err(BindingLocatorError::MutateImmutable);
-            }
-            Some(_) => return Err(BindingLocatorError::Silent),
-            None => self.inner.outer.as_ref().map_or_else(
-                || {
-                    Ok(IdentifierReference::new(
-                        BindingLocator::global(name.clone()),
-                        false,
-                        true,
-                    ))
-                },
-                |outer| outer.set_mutable_binding(name.clone()),
-            )?,
-        })
+        Self::find_mutable_binding(self.chain(), name.into())
     }
 
     #[cfg(feature = "annex-b")]
@@ -451,49 +499,32 @@ impl Scope {
     ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
-    pub fn set_mutable_binding_var(
+    pub fn set_mutable_binding_var<'a>(
         &self,
-        name: JsString,
+        name: impl Into<NameRef<'a>>,
     ) -> Result<IdentifierReference, BindingLocatorError> {
-        if !self.is_function() {
-            return self.inner.outer.as_ref().map_or_else(
-                || {
-                    Ok(IdentifierReference::new(
-                        BindingLocator::global(name.clone()),
-                        false,
-                        true,
-                    ))
-                },
-                |outer| outer.set_mutable_binding_var(name.clone()),
-            );
-        }
+        Self::find_mutable_binding(
+            self.chain().filter(|scope| scope.is_function()),
+            name.into(),
+        )
+    }
 
-        Ok(match self.inner.bindings.borrow().get(&name) {
-            Some(binding) if binding.is_mutable() => IdentifierReference::new(
-                BindingLocator::declarative(
-                    name,
-                    self.inner.index.get(),
-                    binding.index,
-                    self.inner.unique_id,
-                ),
-                binding.is_lex(),
-                binding.escapes(),
-            ),
-            Some(binding) if binding.is_strict() => {
-                return Err(BindingLocatorError::MutateImmutable);
+    fn find_mutable_binding<'s>(
+        scopes: impl Iterator<Item = &'s Self>,
+        name: NameRef<'_>,
+    ) -> Result<IdentifierReference, BindingLocatorError> {
+        for scope in scopes {
+            if let Some((_, name, binding)) = scope.inner.bindings.borrow().get_full(&name) {
+                return if binding.is_mutable() {
+                    Ok(scope.reference(name, binding))
+                } else if binding.is_strict() {
+                    Err(BindingLocatorError::MutateImmutable)
+                } else {
+                    Err(BindingLocatorError::Silent)
+                };
             }
-            Some(_) => return Err(BindingLocatorError::Silent),
-            None => self.inner.outer.as_ref().map_or_else(
-                || {
-                    Ok(IdentifierReference::new(
-                        BindingLocator::global(name.clone()),
-                        false,
-                        true,
-                    ))
-                },
-                |outer| outer.set_mutable_binding_var(name.clone()),
-            )?,
-        })
+        }
+        Ok(IdentifierReference::global(name))
     }
 
     /// Gets the outer scope of this scope.
@@ -540,7 +571,7 @@ pub struct IdentifierReference {
 
 impl IdentifierReference {
     /// Create a new identifier reference.
-    pub(crate) fn new(locator: BindingLocator, lexical: bool, escapes: bool) -> Self {
+    pub(crate) const fn new(locator: BindingLocator, lexical: bool, escapes: bool) -> Self {
         Self {
             locator,
             lexical,
@@ -548,10 +579,25 @@ impl IdentifierReference {
         }
     }
 
+    /// Creates the reference to a name on the global object.
+    fn global(name: NameRef<'_>) -> Self {
+        Self {
+            locator: BindingLocator {
+                name: name.name.into(),
+                name_hash: name.hash,
+                scope: 0,
+                binding_index: 0,
+                unique_scope_id: 0,
+            },
+            lexical: false,
+            escapes: true,
+        }
+    }
+
     /// Get the binding locator for this identifier reference.
     #[must_use]
-    pub fn locator(&self) -> BindingLocator {
-        self.locator.clone()
+    pub const fn locator(&self) -> &BindingLocator {
+        &self.locator
     }
 
     /// Returns if the binding can be function local.
@@ -574,8 +620,11 @@ impl IdentifierReference {
 }
 
 /// A binding locator contains all information about a binding that is needed to resolve it at runtime.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BindingLocator {
+    /// Hash of the name, compared first because it is the cheapest way to tell two locators apart.
+    name_hash: u32,
+
     /// Name of the binding.
     name: JsString,
 
@@ -591,32 +640,15 @@ pub struct BindingLocator {
     unique_scope_id: u32,
 }
 
+impl Hash for BindingLocator {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // the rest of the locator follows from the scope and the name
+        state.write_u32(self.name_hash);
+        state.write_u32(self.unique_scope_id);
+    }
+}
+
 impl BindingLocator {
-    /// Creates a new declarative binding locator that has knows indices.
-    pub(crate) const fn declarative(
-        name: JsString,
-        scope_index: u32,
-        binding_index: u32,
-        unique_scope_id: u32,
-    ) -> Self {
-        Self {
-            name,
-            scope: scope_index + 1,
-            binding_index,
-            unique_scope_id,
-        }
-    }
-
-    /// Creates a binding locator that indicates that the binding is on the global object.
-    pub(super) const fn global(name: JsString) -> Self {
-        Self {
-            name,
-            scope: 0,
-            binding_index: 0,
-            unique_scope_id: 0,
-        }
-    }
-
     /// Returns the name of the binding.
     #[must_use]
     pub const fn name(&self) -> &JsString {
@@ -716,7 +748,7 @@ impl FunctionScopes {
             .bindings
             .borrow()
             .first()
-            .is_some_and(|(name, b)| *name == "arguments" && b.is_accessed())
+            .is_some_and(|(name, b)| name.name == "arguments" && b.is_accessed())
         {
             return true;
         }
@@ -727,7 +759,7 @@ impl FunctionScopes {
                 .bindings
                 .borrow()
                 .first()
-                .is_some_and(|(name, b)| *name == "arguments" && b.is_accessed())
+                .is_some_and(|(name, b)| name.name == "arguments" && b.is_accessed())
         {
             return true;
         }

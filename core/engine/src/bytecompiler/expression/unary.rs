@@ -1,4 +1,4 @@
-use crate::bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Register, ToJsString};
+use crate::bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Register};
 use boa_ast::Expression;
 use boa_ast::expression::operator::{Unary, unary::UnaryOp};
 
@@ -36,8 +36,7 @@ impl ByteCompiler<'_> {
             UnaryOp::TypeOf => {
                 match unary.target().flatten() {
                     Expression::Identifier(identifier) => {
-                        let identifier = identifier.to_js_string(self.interner());
-                        let binding = self.lexical_scope.get_identifier_reference(identifier);
+                        let binding = self.resolve_identifier(*identifier);
                         let index = self.get_binding(&binding);
                         self.emit_binding_access(
                             BindingAccessOpcode::GetNameOrUndefined,
