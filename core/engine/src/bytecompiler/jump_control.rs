@@ -30,8 +30,11 @@ pub(crate) enum JumpRecordAction {
     /// Places [`crate::vm::opcode::Opcode::PopEnvironment`] opcodes, `count` times.
     PopEnvironments { count: u32 },
 
-    /// Closes the an iterator.
-    CloseIterator { r#async: bool },
+    /// Closes the iterator of a loop, or only pops it for a `for in` loop.
+    ///
+    /// Always follows a [`JumpRecordAction::Transfer`] to that loop, so that no handler inside of
+    /// the loop catches an exception that is thrown by the iterator.
+    LeaveIteratorLoop(IteratorLoop),
 
     /// Handles finally, this needs to be done if we are in the try or catch section of a try statement that
     /// has a finally block.
@@ -58,13 +61,24 @@ pub(crate) enum JumpRecordAction {
     /// and the `break` goes to the end of the loop, this is solved by having a jump table (See [`crate::vm::opcode::Opcode::JumpTable`])
     /// at the end of finally (It is constructed in [`ByteCompiler::pop_try_with_finally_control_info()`]).
     HandleFinally {
-        /// Jump table index.
-        index: u32,
+        /// [`JumpControlInfo`] index of the try statement.
+        info: u32,
         /// Register for the flag that indicated if the finally block needs to re throw.
         finally_throw_flag: u32,
         /// Register for the index in the jump table.
         finally_throw_index: u32,
     },
+}
+
+/// A loop that keeps its iterator on the iterator stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IteratorLoop {
+    /// `for (.. in ..)`
+    In,
+    /// `for (.. of ..)`
+    Of,
+    /// `for await (.. of ..)`
+    AwaitOf,
 }
 
 /// Where an explicit `return` value is stored while `finally` blocks execute.
@@ -135,21 +149,21 @@ impl JumpRecord {
                     }
                 }
                 JumpRecordAction::HandleFinally {
-                    index: value,
+                    info,
                     finally_throw_flag,
                     finally_throw_index,
                 } => {
                     // Note: +1 because 0 is reserved for the fallthrough entry of the
                     // jump table emitted in `pop_try_with_finally_control_info`.
-                    let index = value as i32 + 1;
+                    //
+                    // the record is transferred there right after this, so it gets the next entry
+                    let index = compiler.jump_info[info as usize].jumps.len() as i32 + 1;
                     compiler
                         .bytecode
                         .emit_store_false(finally_throw_flag.into());
                     compiler.emit_store_integer_with_index(index, finally_throw_index.into());
                 }
-                JumpRecordAction::CloseIterator { r#async } => {
-                    compiler.iterator_close(r#async);
-                }
+                JumpRecordAction::LeaveIteratorLoop(kind) => compiler.leave_iterator_loop(kind),
             }
         }
 
@@ -255,6 +269,7 @@ pub(crate) struct JumpControlInfo {
     pub(crate) jumps: Vec<JumpRecord>,
     current_open_environments_count: u32,
     pub(crate) finally_throw: Option<(u32, u32)>,
+    pub(crate) iterator_loop: Option<IteratorLoop>,
 }
 
 bitflags! {
@@ -273,13 +288,11 @@ bitflags! {
         const IN_FINALLY = 0b0000_1000;
 
         const LABELLED = 0b0001_0000;
-        const ITERATOR_LOOP = 0b0010_0000;
-        const FOR_AWAIT_OF_LOOP = 0b0100_0000;
 
         /// Is the statement compiled with use_expr set to true.
         ///
         /// This bitflag is inherited if the previous [`JumpControlInfo`].
-        const USE_EXPR = 0b1000_0000;
+        const USE_EXPR = 0b0010_0000;
     }
 }
 
@@ -293,6 +306,7 @@ impl JumpControlInfo {
             jumps: Vec::new(),
             current_open_environments_count,
             finally_throw: None,
+            iterator_loop: None,
         }
     }
 
@@ -326,14 +340,8 @@ impl JumpControlInfo {
         self
     }
 
-    pub(crate) fn with_iterator_loop(mut self, value: bool) -> Self {
-        self.flags.set(JumpControlInfoFlags::ITERATOR_LOOP, value);
-        self
-    }
-
-    pub(crate) fn with_for_await_of_loop(mut self, value: bool) -> Self {
-        self.flags
-            .set(JumpControlInfoFlags::FOR_AWAIT_OF_LOOP, value);
+    pub(crate) const fn with_iterator_loop(mut self, kind: IteratorLoop) -> Self {
+        self.iterator_loop = Some(kind);
         self
     }
 }
@@ -370,14 +378,6 @@ impl JumpControlInfo {
 
     pub(crate) const fn use_expr(&self) -> bool {
         self.flags.contains(JumpControlInfoFlags::USE_EXPR)
-    }
-
-    pub(crate) const fn iterator_loop(&self) -> bool {
-        self.flags.contains(JumpControlInfoFlags::ITERATOR_LOOP)
-    }
-
-    pub(crate) const fn for_await_of_loop(&self) -> bool {
-        self.flags.contains(JumpControlInfoFlags::FOR_AWAIT_OF_LOOP)
     }
 }
 
@@ -430,10 +430,12 @@ impl ByteCompiler<'_> {
         let start_address = self.next_opcode_location();
 
         let environment_count = self.current_open_environments_count;
+        let iterator_count = self.current_open_iterators_count;
         self.handlers.push(Handler {
             start: start_address,
             end: Self::DUMMY_ADDRESS,
             environment_count,
+            iterator_count,
         });
 
         handler_index
@@ -519,35 +521,34 @@ impl ByteCompiler<'_> {
     }
 
     /// Pushes a `ForInOfStatement`'s `JumpControlInfo` on to the `jump_info` stack.
-    pub(crate) fn push_loop_control_info_for_of_in_loop(
+    pub(crate) fn push_iterator_loop_control_info(
         &mut self,
         label: Option<Sym>,
         start_address: Address,
         use_expr: bool,
+        kind: IteratorLoop,
     ) {
         let new_info = JumpControlInfo::new(self.current_open_environments_count)
             .with_loop_flag(true)
             .with_label(label)
             .with_start_address(start_address)
-            .with_iterator_loop(true);
+            .with_iterator_loop(kind);
 
         self.push_control_info(new_info, use_expr);
     }
 
-    pub(crate) fn push_loop_control_info_for_await_of_loop(
-        &mut self,
-        label: Option<Sym>,
-        start_address: Address,
-        use_expr: bool,
-    ) {
-        let new_info = JumpControlInfo::new(self.current_open_environments_count)
-            .with_loop_flag(true)
-            .with_label(label)
-            .with_start_address(start_address)
-            .with_iterator_loop(true)
-            .with_for_await_of_loop(true);
-
-        self.push_control_info(new_info, use_expr);
+    /// Takes the iterator of a loop that ends off the iterator stack, and closes it if needed.
+    pub(crate) fn leave_iterator_loop(&mut self, kind: IteratorLoop) {
+        match kind {
+            IteratorLoop::In => {
+                let temp = self.register_allocator.alloc();
+                self.bytecode
+                    .emit_iterator_pop(temp.variable(), temp.variable());
+                self.register_allocator.dealloc(temp);
+            }
+            IteratorLoop::Of => self.iterator_close(false),
+            IteratorLoop::AwaitOf => self.iterator_close(true),
+        }
     }
 
     /// Pops and handles the info for a loop control block's `JumpControlInfo`
@@ -561,8 +562,22 @@ impl ByteCompiler<'_> {
 
         assert!(info.is_loop());
 
-        let start_address = info.start_address();
-        for jump_record in info.jumps {
+        // These only pass through on their way out of an outer statement.
+        let (leaving, own): (Vec<_>, Vec<_>) = info
+            .jumps
+            .into_iter()
+            .partition(|record| !record.actions.is_empty());
+        if !leaving.is_empty() {
+            let skip = self.jump();
+            for jump_record in leaving {
+                self.patch_jump(jump_record.label);
+                jump_record.perform_actions(Self::DUMMY_ADDRESS, self);
+            }
+            self.patch_jump(skip);
+        }
+
+        let start_address = info.start_address;
+        for jump_record in own {
             jump_record.perform_actions(start_address, self);
         }
     }

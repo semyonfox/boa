@@ -10,7 +10,8 @@ use std::ptr::NonNull;
 pub(crate) struct SliceString {
     /// Embedded `VTable` - must be the first field for vtable dispatch.
     vtable: JsStringVTable,
-    // Keep this for refcounting the original string.
+    // Keep this for refcounting the original string. Never a slice itself, so that dropping
+    // a slice of a slice of a slice doesn't recurse.
     owned: JsString,
     // Pointer to the data itself. This is guaranteed to be safe as long as `owned` is
     // owned.
@@ -30,6 +31,12 @@ impl SliceString {
     pub(crate) unsafe fn new(owned: &JsString, start: usize, end: usize) -> Self {
         // SAFETY: invariant stated for this whole function.
         let inner = unsafe { owned.as_str().get_unchecked(start..end) };
+        let owned = if owned.kind() == JsStringKind::Slice {
+            // SAFETY: the kind was just checked.
+            unsafe { owned.as_inner::<Self>() }.owned()
+        } else {
+            owned
+        };
         SliceString {
             vtable: JsStringVTable {
                 clone: slice_clone,
@@ -41,7 +48,7 @@ impl SliceString {
                 kind: JsStringKind::Slice,
             },
             owned: owned.clone(),
-            // SAFETY: this inner's lifetime is tied to the owned string above.
+            // SAFETY: this inner's lifetime is tied to the owned string above, which holds the data of all its slices.
             inner: unsafe { inner.as_static() },
             refcount: Cell::new(1),
         }

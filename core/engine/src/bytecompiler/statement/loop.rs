@@ -1,7 +1,6 @@
 use boa_ast::{
     declaration::Binding,
     operations::bound_names,
-    scope::BindingLocatorError,
     statement::{
         DoWhileLoop, ForInLoop, ForLoop, ForOfLoop, WhileLoop,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
@@ -10,8 +9,10 @@ use boa_ast::{
 use boa_interner::Sym;
 
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, ToJsString},
-    vm::{GeneratorResumeKind, opcode::BindingOpcode},
+    bytecompiler::{
+        Access, BindingAccessOpcode, ByteCompiler, ToJsString, jump_control::IteratorLoop,
+    },
+    vm::opcode::BindingOpcode,
 };
 
 impl ByteCompiler<'_> {
@@ -182,12 +183,14 @@ impl ByteCompiler<'_> {
 
         self.bytecode.emit_create_for_in_iterator(value.variable());
 
+        self.current_open_iterators_count += 1;
+
         self.register_allocator.dealloc(value);
 
         let start_address = self.next_opcode_location();
-        self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
+        self.push_iterator_loop_control_info(label, start_address, use_expr, IteratorLoop::In);
 
-        self.iterator_next(true);
+        self.bytecode.emit_iterator_next();
 
         let done_reg = self.register_allocator.alloc();
         self.bytecode.emit_iterator_done(done_reg.variable());
@@ -209,15 +212,15 @@ impl ByteCompiler<'_> {
         {
             let reg = self.register_allocator.alloc_persistent();
             self.local_binding_registers.insert(binding, reg.index());
-            self.iterator_value(&reg, true);
+            self.bytecode.emit_iterator_value(reg.variable());
         } else {
             let value = self.register_allocator.alloc();
-            self.iterator_value(&value, true);
+            self.bytecode.emit_iterator_value(value.variable());
 
             match for_in_loop.initializer() {
                 IterableLoopInitializer::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner());
-                    self.emit_binding(BindingOpcode::InitVar, ident, &value);
+                    self.emit_binding(BindingOpcode::SetName, ident, &value);
                 }
                 IterableLoopInitializer::Access(access) => {
                     self.access_set(Access::Property { access }, |_| &value);
@@ -261,7 +264,8 @@ impl ByteCompiler<'_> {
         self.patch_jump(exit);
         self.pop_loop_control_info();
 
-        self.iterator_close(false);
+        self.leave_iterator_loop(IteratorLoop::In);
+        self.current_open_iterators_count -= 1;
         self.patch_jump(early_exit);
     }
 
@@ -282,16 +286,19 @@ impl ByteCompiler<'_> {
             self.bytecode.emit_get_iterator(object.variable());
         }
 
+        self.current_open_iterators_count += 1;
+
         self.register_allocator.dealloc(object);
 
-        let start_address = self.next_opcode_location();
-        if for_of_loop.r#await() {
-            self.push_loop_control_info_for_await_of_loop(label, start_address, use_expr);
+        let kind = if for_of_loop.r#await() {
+            IteratorLoop::AwaitOf
         } else {
-            self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
-        }
+            IteratorLoop::Of
+        };
+        let start_address = self.next_opcode_location();
+        self.push_iterator_loop_control_info(label, start_address, use_expr, kind);
 
-        self.iterator_next(true);
+        self.bytecode.emit_iterator_next();
         if for_of_loop.r#await() {
             let value = self.register_allocator.alloc();
             self.bytecode.emit_iterator_result(value.variable());
@@ -300,25 +307,8 @@ impl ByteCompiler<'_> {
             self.pop_into_register(&resume_kind);
             self.pop_into_register(&value);
 
-            let update_result =
-                self.jump_if_not_resume_kind(GeneratorResumeKind::Throw, &resume_kind);
-
-            // If after awaiting the `next` call the iterator returned an error, it can be considered
-            // as poisoned, meaning we can remove it from the iterator stack to avoid calling
-            // cleanup operations on it.
-            let temp = self.register_allocator.alloc();
-            self.bytecode
-                .emit_iterator_pop(temp.variable(), temp.variable());
-            self.register_allocator.dealloc(temp);
-            let skip_update_result = self.jump();
-            self.patch_jump(update_result);
-
-            // Otherwise, we can update the current iterator without popping it
-            // from the iterator stack.
-            self.bytecode.emit_iterator_update_result(value.variable());
-
-            self.patch_jump(skip_update_result);
             self.generator_next(&value, &resume_kind);
+            self.bytecode.emit_iterator_update_result(value.variable());
             self.register_allocator.dealloc(value);
             self.register_allocator.dealloc(resume_kind);
         }
@@ -344,30 +334,17 @@ impl ByteCompiler<'_> {
         {
             let reg = self.register_allocator.alloc_persistent();
             self.local_binding_registers.insert(ident, reg.index());
-            self.iterator_value(&reg, true);
+            self.bytecode.emit_iterator_value(reg.variable());
 
             self.push_handler()
         } else {
             let value = self.register_allocator.alloc();
-            self.iterator_value(&value, true);
+            self.bytecode.emit_iterator_value(value.variable());
             let handler_index = self.push_handler();
             match for_of_loop.initializer() {
                 IterableLoopInitializer::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner());
-                    match self.lexical_scope.set_mutable_binding(&ident) {
-                        Ok(binding) => {
-                            let index = self.insert_binding(binding);
-                            self.emit_binding_access(
-                                BindingAccessOpcode::DefInitVar,
-                                &index,
-                                &value,
-                            );
-                        }
-                        Err(BindingLocatorError::MutateImmutable) => {
-                            self.emit_assign_to_immutable(ident);
-                        }
-                        Err(BindingLocatorError::Silent) => {}
-                    }
+                    self.emit_binding(BindingOpcode::SetName, ident, &value);
                 }
                 IterableLoopInitializer::Access(access) => {
                     self.access_set(Access::Property { access }, |_| &value);
@@ -414,22 +391,9 @@ impl ByteCompiler<'_> {
 
         self.compile_stmt(for_of_loop.body(), use_expr, true);
 
-        {
-            let exit = self.jump();
-            self.patch_handler(handler_index);
-
-            let error = self.register_allocator.alloc();
-            self.bytecode.emit_exception(error.variable());
-
-            // NOTE: Capture throw of the iterator close and ignore it.
-            let handler_index = self.push_handler();
-            self.iterator_close(for_of_loop.r#await());
-            self.patch_handler(handler_index);
-
-            self.bytecode.emit_throw(error.variable());
-            self.register_allocator.dealloc(error);
-            self.patch_jump(exit);
-        }
+        let no_exception = self.jump();
+        self.iterator_close_handler(handler_index, for_of_loop.r#await());
+        self.patch_jump(no_exception);
 
         self.pop_declarative_scope(outer_scope);
         self.bytecode.emit_jump(start_address);
@@ -437,7 +401,8 @@ impl ByteCompiler<'_> {
         self.patch_jump(exit);
         self.pop_loop_control_info();
 
-        self.iterator_close(for_of_loop.r#await());
+        self.leave_iterator_loop(kind);
+        self.current_open_iterators_count -= 1;
     }
 
     pub(crate) fn compile_while_loop(

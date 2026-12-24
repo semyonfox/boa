@@ -4,48 +4,6 @@ use crate::{
 };
 
 impl ByteCompiler<'_> {
-    /// Compiles the `IteratorNext` instruction.
-    ///
-    /// If `pop_on_error` is true, it will additionally pop the
-    /// iterator from the iterator stack if any error occurs.
-    pub(crate) fn iterator_next(&mut self, pop_on_error: bool) {
-        let ex = self.register_allocator.alloc();
-        let needs_throw = self.register_allocator.alloc();
-        self.bytecode.emit_iterator_next();
-        self.bytecode
-            .emit_maybe_exception(needs_throw.variable(), ex.variable());
-        let skip = self.jump_if_false(&needs_throw);
-        if pop_on_error {
-            self.bytecode
-                .emit_iterator_pop(needs_throw.variable(), needs_throw.variable());
-        }
-        self.bytecode.emit_throw(ex.variable());
-        self.patch_jump(skip);
-        self.register_allocator.dealloc(ex);
-        self.register_allocator.dealloc(needs_throw);
-    }
-
-    /// Compiles the `IteratorValue` instruction.
-    ///
-    /// If `pop_on_error` is true, it will additionally pop the
-    /// iterator from the iterator stack if any error occurs.
-    pub(crate) fn iterator_value(&mut self, dst: &Register, pop_on_error: bool) {
-        let ex = self.register_allocator.alloc();
-        let needs_throw = self.register_allocator.alloc();
-        self.bytecode.emit_iterator_value(dst.variable());
-        self.bytecode
-            .emit_maybe_exception(needs_throw.variable(), ex.variable());
-        let skip = self.jump_if_false(&needs_throw);
-        if pop_on_error {
-            self.bytecode
-                .emit_iterator_pop(needs_throw.variable(), needs_throw.variable());
-        }
-        self.bytecode.emit_throw(ex.variable());
-        self.patch_jump(skip);
-        self.register_allocator.dealloc(ex);
-        self.register_allocator.dealloc(needs_throw);
-    }
-
     /// Compiles the `IteratorToArray` instruction.
     ///
     /// The active iterator will be used as the input iterator, so the caller
@@ -62,12 +20,12 @@ impl ByteCompiler<'_> {
 
         self.bytecode.emit_increment_loop_iteration();
 
-        self.iterator_next(false);
+        self.bytecode.emit_iterator_next();
 
         self.bytecode.emit_iterator_done(temp.variable());
         let end = self.jump_if_true(&temp);
 
-        self.iterator_value(&temp, false);
+        self.bytecode.emit_iterator_value(temp.variable());
         self.bytecode
             .emit_push_value_to_array(temp.variable(), array.variable());
 
@@ -87,9 +45,6 @@ impl ByteCompiler<'_> {
         // preemtively push false and only push true when we are sure `return`
         // was called.
         self.bytecode.emit_store_false(called.variable());
-
-        self.bytecode.emit_iterator_stack_empty(temp.variable());
-        let no_iterators = self.jump_if_true(&temp);
 
         self.bytecode.emit_iterator_done(temp.variable());
         self.bytecode
@@ -117,7 +72,6 @@ impl ByteCompiler<'_> {
         self.bytecode.emit_pop_into_register(value.variable());
         self.bytecode.emit_store_true(called.variable());
 
-        self.patch_jump(no_iterators);
         self.patch_jump(done);
         self.patch_jump(no_return);
     }

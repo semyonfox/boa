@@ -79,12 +79,13 @@ unsafe impl Trace for CodeBlockFlags {
 /// the [`CodeBlock::find_handler()`] method.
 ///
 /// If any exception happens and gets caught by this handler, the `pc` will be set to `end` of the
-/// [`Handler`] and remove any environments or stack values that where pushed after the handler.
+/// [`Handler`] and remove any environments or iterators that were pushed after the handler.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Handler {
     pub(crate) start: Address,
     pub(crate) end: Address,
     pub(crate) environment_count: u32,
+    pub(crate) iterator_count: u32,
 }
 
 impl Handler {
@@ -847,7 +848,6 @@ impl CodeBlock {
             Instruction::IteratorDone { dst }
             | Instruction::IteratorValue { dst }
             | Instruction::IteratorResult { dst }
-            | Instruction::IteratorStackEmpty { dst }
             | Instruction::StoreEmptyObject { dst } => {
                 format!("dst:{dst}")
             }
@@ -900,6 +900,7 @@ impl CodeBlock {
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
             Instruction::Reserved1
+            | Instruction::Reserved62
             | Instruction::Reserved2
             | Instruction::Reserved3
             | Instruction::Reserved4
@@ -1083,11 +1084,12 @@ impl Display for CodeBlock {
             for (i, handler) in self.handlers.iter().enumerate() {
                 writeln!(
                     f,
-                    "    {i:04}: Range: [{:04}, {:04}): Handler: {:04}, Environment: {:02}",
+                    "    {i:04}: Range: [{:04}, {:04}): Handler: {:04}, Environment: {:02}, Iterator: {:02}",
                     handler.start,
                     handler.end,
                     handler.handler(),
                     handler.environment_count,
+                    handler.iterator_count,
                 )?;
             }
         }

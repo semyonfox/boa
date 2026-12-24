@@ -847,3 +847,110 @@ fn for_in_continue_label() {
         js_str!("00"),
     )]);
 }
+
+#[test]
+fn abrupt_exit_leaves_the_right_iterators() {
+    // each `leave` leaves the inner loop or pattern in another way, the outer loop has to go on
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var log;
+            function iter(name, throws) {
+                let i = 0;
+                return {
+                    [Symbol.iterator]() { return this },
+                    next() {
+                        if (throws === "next") throw "next";
+                        return { value: i, done: i++ === 2 };
+                    },
+                    return() {
+                        log += name;
+                        if (throws === "return") throw "return";
+                        return {};
+                    },
+                };
+            }
+            function run(leave) {
+                log = "";
+                const f = Function("iter", `for (const a of iter("a")) {
+                    try { ${leave} } catch (e) { log += "(" + e + ")" }
+                    log += a;
+                } return "end"`);
+                const end = f(iter);
+                return log + end;
+            }
+        "#}),
+        TestAction::assert_eq(
+            "run('for (const k in {x: 1}) throw 1')",
+            js_str!("(1)0(1)1end"),
+        ),
+        TestAction::assert_eq(
+            "run('for (const k of iter(\"b\")) throw 1')",
+            js_str!("b(1)0b(1)1end"),
+        ),
+        TestAction::assert_eq(
+            "run('l: { for (const k of iter(\"b\")) break l }')",
+            js_str!("b0b1end"),
+        ),
+        TestAction::assert_eq(
+            "run('for (const k of iter(\"b\", \"return\")) return')",
+            js_str!("b(return)0b(return)1end"),
+        ),
+        TestAction::assert_eq(
+            "run('const [x] = iter(\"b\", \"next\")')",
+            js_str!("(next)0(next)1end"),
+        ),
+        // an iterator that throws while the loop is left is not in the `try` in its body
+        TestAction::assert_eq(
+            "run('for (const k of iter(\"b\", \"return\")) { try { return } catch { log += \"no\" } }')",
+            js_str!("b(return)0b(return)1end"),
+        ),
+    ]);
+}
+
+#[test]
+fn generator_return_closes_the_loop_iterators() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var log = "";
+            const iter = name => ({
+                [Symbol.iterator]() { return this },
+                next() { return { value: 1, done: false } },
+                return() { log += name; return { value: 6, done: true } },
+            });
+            function* g(inner) {
+                for (const a of iter("a")) {
+                    try { for (const b of iter("b")) yield* inner } finally { log += "f" }
+                }
+            }
+            for (const inner of [[1], iter("c")]) {
+                const it = g(inner);
+                it.next();
+                const { value } = it.return(5);
+                log += value;
+            }
+        "#}),
+        TestAction::assert_eq("log", js_str!("bfa5cbfa6")),
+    ]);
+}
+
+#[test]
+fn undeclared_or_uninitialized_loop_target() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function run(code) {
+                try { return Function(code)() } catch (e) { return e.name }
+            }
+        "#}),
+        TestAction::assert_eq(
+            "run('\"use strict\"; for (undeclared of [1]);')",
+            js_str!("ReferenceError"),
+        ),
+        TestAction::assert_eq(
+            "run('\"use strict\"; for (undeclared in {a: 1});')",
+            js_str!("ReferenceError"),
+        ),
+        TestAction::assert_eq("run('for (x of [1]); let x')", js_str!("ReferenceError")),
+        TestAction::assert_eq("run('for (x in {a: 1}); let x')", js_str!("ReferenceError")),
+        TestAction::assert_eq("run('for (x of [1, 2]); var x; return x')", 2),
+    ]);
+}

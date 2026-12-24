@@ -661,13 +661,14 @@ impl Vm {
 
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
+        let iterator_count = handler.iterator_count as usize;
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
 
-        self.frame_mut()
-            .environments
-            .truncate(environment_sp as usize);
+        debug_assert!(frame.iterators.len() >= iterator_count);
+        frame.iterators.truncate(iterator_count);
+        frame.environments.truncate(environment_sp as usize);
 
         true
     }

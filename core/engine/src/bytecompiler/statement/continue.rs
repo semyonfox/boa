@@ -23,7 +23,7 @@ impl ByteCompiler<'_> {
                 && let Some((finally_throw_flag, finally_throw_index)) = info.finally_throw
             {
                 actions.push(JumpRecordAction::HandleFinally {
-                    index: info.jumps.len() as u32,
+                    info: i as u32,
                     finally_throw_flag,
                     finally_throw_index,
                 });
@@ -40,10 +40,9 @@ impl ByteCompiler<'_> {
                 break;
             }
 
-            if info.iterator_loop() {
-                actions.push(JumpRecordAction::CloseIterator {
-                    r#async: info.for_await_of_loop(),
-                });
+            if let Some(kind) = info.iterator_loop {
+                actions.push(JumpRecordAction::Transfer { index: i as u32 });
+                actions.push(JumpRecordAction::LeaveIteratorLoop(kind));
             }
         }
 

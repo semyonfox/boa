@@ -17,7 +17,7 @@ impl ByteCompiler<'_> {
         let called = self.register_allocator.alloc();
         self.iterator_return(&value, &called);
 
-        // `iterator` didn't have a `return` method, is already done or is not on the iterator stack.
+        // `iterator` didn't have a `return` method or is already done.
         let early_exit = self.jump_if_false(&called);
         self.register_allocator.dealloc(called);
 
@@ -44,18 +44,41 @@ impl ByteCompiler<'_> {
         self.patch_jump(early_exit);
     }
 
-    /// Closes all active iterators in the current [`CallFrame`][crate::vm::CallFrame].
-    pub(super) fn close_active_iterators(&mut self) {
-        let start = self.next_opcode_location();
+    /// Compiles the handler that closes the current iterator if the code since `handler_index` was
+    /// pushed throws, or if a generator returns there.
+    pub(super) fn iterator_close_handler(&mut self, handler_index: u32, async_: bool) {
+        self.patch_handler(handler_index);
 
-        let empty = self.register_allocator.alloc();
-        self.bytecode.emit_iterator_stack_empty(empty.variable());
-        let exit = self.jump_if_true(&empty);
-        self.register_allocator.dealloc(empty);
+        // A `return()` of a generator gets here without an exception.
+        let has_exception = self.is_generator().then(|| self.register_allocator.alloc());
+        let value = self.register_allocator.alloc();
+        if let Some(has_exception) = &has_exception {
+            // the returned value has to survive an await
+            self.bytecode
+                .emit_set_register_from_accumulator(value.variable());
+            self.bytecode
+                .emit_maybe_exception(has_exception.variable(), value.variable());
+        } else {
+            self.bytecode.emit_exception(value.variable());
+        }
 
-        self.iterator_close(self.is_async_generator());
-        self.bytecode.emit_jump(start);
-        self.patch_jump(exit);
+        // An exception from here is ignored if there already was one.
+        // Closing pops the iterator first, so it isn't there anymore when that happens.
+        self.current_open_iterators_count -= 1;
+        let close_handler = self.push_handler();
+        self.iterator_close(async_);
+        self.patch_handler(close_handler);
+        self.current_open_iterators_count += 1;
+
+        if let Some(has_exception) = has_exception {
+            let throw = self.jump_if_true(&has_exception);
+            self.register_allocator.dealloc(has_exception);
+            self.bytecode.emit_set_accumulator(value.variable());
+            self.bytecode.emit_re_throw();
+            self.patch_jump(throw);
+        }
+        self.bytecode.emit_throw(value.variable());
+        self.register_allocator.dealloc(value);
     }
 
     /// Yields from the current generator.

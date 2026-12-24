@@ -105,11 +105,11 @@ impl IteratorUpdateResult {
             .pop()
             .js_expect("iterator stack should have at least an iterator")?;
         let result_v = context.vm.take_register(result.into());
-        iterator.update_result(result_v, context)?;
-        context
-            .vm
-            .set_register(result.into(), iterator.done().into());
+        let updated = iterator.update_result(result_v, context);
+        let done = iterator.done();
         context.vm.frame_mut().iterators.push(iterator);
+        updated?;
+        context.vm.set_register(result.into(), done.into());
 
         Ok(())
     }
@@ -138,13 +138,9 @@ impl IteratorNext {
             .pop()
             .js_expect("iterator stack should have at least an iterator")?;
 
-        if let Err(err) = iterator.step(context) {
-            context.vm.pending_exception = Some(err);
-        }
-
+        let result = iterator.step(context);
         context.vm.frame_mut().iterators.push(iterator);
-
-        Ok(())
+        result.map(drop)
     }
 }
 
@@ -202,13 +198,9 @@ impl IteratorValue {
             .pop()
             .js_expect("iterator stack should have at least an iterator")?;
 
-        match iterator.value(context) {
-            Ok(v) => context.vm.set_register(value.into(), v),
-            Err(err) => context.vm.pending_exception = Some(err),
-        }
-
+        let result = iterator.value(context);
         context.vm.frame_mut().iterators.push(iterator);
-
+        context.vm.set_register(value.into(), result?);
         Ok(())
     }
 }
@@ -244,27 +236,6 @@ impl Operation for IteratorDone {
     const NAME: &'static str = "IteratorDone";
     const INSTRUCTION: &'static str = "INST - IteratorDone";
     const COST: u8 = 3;
-}
-
-/// `IteratorStackEmpty` implements the Opcode Operation for `Opcode::IteratorStackEmpty`
-///
-/// Operation:
-/// - Store `true` in dst if the iterator stack is empty.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct IteratorStackEmpty;
-
-impl IteratorStackEmpty {
-    #[inline(always)]
-    pub(crate) fn operation(empty: RegisterOperand, context: &mut Context) {
-        let is_empty = context.vm.frame().iterators.is_empty();
-        context.vm.set_register(empty.into(), is_empty.into());
-    }
-}
-
-impl Operation for IteratorStackEmpty {
-    const NAME: &'static str = "IteratorStackEmpty";
-    const INSTRUCTION: &'static str = "INST - IteratorStackEmpty";
-    const COST: u8 = 1;
 }
 
 /// `CreateIteratorResult` implements the Opcode Operation for `Opcode::CreateIteratorResult`

@@ -17,7 +17,7 @@ use std::ops::Deref;
 
 use super::{Access, CallResultDest, Callable, NodeKind, Register, ToJsString};
 use crate::{
-    bytecompiler::{ByteCompiler, Literal, ReturnValueLocation},
+    bytecompiler::{ByteCompiler, Literal},
     vm::{CallFrame, GeneratorResumeKind},
 };
 use boa_ast::{
@@ -212,7 +212,7 @@ impl ByteCompiler<'_> {
                     self.generator_delegate_resume(dst, &resume_kind, &is_return);
 
                 if self.is_async() {
-                    self.iterator_value(dst, true);
+                    self.bytecode.emit_iterator_value(dst.variable());
                     self.async_generator_yield(dst, &resume_kind);
                 } else {
                     self.bytecode.emit_iterator_result(dst.variable());
@@ -222,7 +222,6 @@ impl ByteCompiler<'_> {
                 }
                 self.bytecode.emit_jump(start_address);
 
-                self.register_allocator.dealloc(resume_kind);
                 self.register_allocator.dealloc(is_return);
 
                 self.patch_jump(return_method_undefined);
@@ -230,13 +229,15 @@ impl ByteCompiler<'_> {
 
                 if self.is_async() {
                     self.bytecode.emit_await(dst.variable());
-                    self.bytecode.emit_pop();
-                } else {
-                    self.push_from_register(dst);
+                    self.pop_into_register(&resume_kind);
+                    self.pop_into_register(dst);
+                    self.generator_next(dst, &resume_kind);
                 }
-                self.close_active_iterators();
+                self.register_allocator.dealloc(resume_kind);
 
-                self.r#return(ReturnValueLocation::OnStack);
+                // The same as when the generator returns at a `yield`.
+                self.bytecode.emit_set_accumulator(dst.variable());
+                self.bytecode.emit_re_throw();
 
                 self.patch_jump(throw_method_undefined);
 

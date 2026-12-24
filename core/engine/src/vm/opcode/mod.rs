@@ -2007,13 +2007,6 @@ generate_opcodes! {
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorResult { dst: RegisterOperand },
 
-    /// Pushes `true` to the stack if the iterator stack is empty.
-    ///
-    /// - Registers:
-    ///   - Output: dst
-    /// - Iterator Stack: **=>**
-    IteratorStackEmpty { dst: RegisterOperand },
-
     /// Creates a new iterator result object.
     ///
     /// - Operands:
@@ -2263,4 +2256,6 @@ generate_opcodes! {
     Reserved60 => Reserved,
     /// Reserved [`Opcode`].
     Reserved61 => Reserved,
+    /// Reserved [`Opcode`].
+    Reserved62 => Reserved,
 }

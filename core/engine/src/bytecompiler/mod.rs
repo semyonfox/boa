@@ -561,6 +561,8 @@ pub struct ByteCompiler<'ctx> {
     pub(crate) lexical_scope: Scope,
 
     pub(crate) current_open_environments_count: u32,
+    /// How many iterators the current code has on the iterator stack of its frame.
+    current_open_iterators_count: u32,
     code_block_flags: CodeBlockFlags,
     handlers: ThinVec<Handler>,
     /// The names of the properties accessed through each inline cache.
@@ -706,6 +708,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             parameter_length: 0,
             mapped_arguments_binding_indices: ThinVec::default(),
             current_open_environments_count: 0,
+            current_open_iterators_count: 0,
 
             register_allocator,
             code_block_flags,

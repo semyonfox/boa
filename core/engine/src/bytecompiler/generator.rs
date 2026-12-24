@@ -134,9 +134,7 @@ impl ByteCompiler<'_> {
     ) -> (Label, Label) {
         let not_throw = self.jump_if_not_resume_kind(GeneratorResumeKind::Throw, resume_kind);
 
-        // resume_kind is throw. Pop the active iterator and raise the error.
-        self.bytecode
-            .emit_iterator_pop(resume_kind.variable(), resume_kind.variable());
+        // resume_kind is throw. Raise the error.
         self.bytecode.emit_throw(value.variable());
         self.patch_jump(not_throw);
 
@@ -147,7 +145,7 @@ impl ByteCompiler<'_> {
         // skip pop if the iterator is not done yet
         let skip_pop = self.jump_if_false(value);
 
-        self.iterator_value(value, true);
+        self.bytecode.emit_iterator_value(value.variable());
         self.bytecode
             .emit_iterator_pop(resume_kind.variable(), resume_kind.variable());
         let return_gen = self.jump_if_true(is_return);
