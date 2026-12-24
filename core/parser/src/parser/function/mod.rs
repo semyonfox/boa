@@ -22,10 +22,12 @@ use crate::{
 };
 use ast::{
     Position,
-    operations::{check_labels, contains_invalid_object_literal},
+    operations::{
+        check_labels, contains_invalid_object_literal, lexically_declared_names, var_declared_names,
+    },
 };
 use boa_ast::{
-    self as ast, Punctuator, Span, Spanned,
+    self as ast, Declaration, Punctuator, Span, Spanned, Statement, StatementListItem,
     declaration::Variable,
     expression::Identifier,
     function::{FormalParameterList, FormalParameterListFlags, FunctionBody as AstFunctionBody},
@@ -519,6 +521,66 @@ where
                 .end()
         };
 
-        Ok(AstFunctionBody::new(body, Span::new(start, end)))
+        let body = AstFunctionBody::new(body, Span::new(start, end));
+
+        let has_vars = cursor.tally().vars != tally.vars;
+        // var names never leave the function, so enclosing checks don't need to look for these
+        cursor.tally_mut().vars = tally.vars;
+
+        check_declared_names(&body, has_vars, start)?;
+
+        Ok(body)
     }
+}
+
+/// Checks the early errors for the names declared by a function body or a class static block.
+///
+/// `has_vars` is `false` if no `var` was parsed inside of the body.
+pub(in crate::parser) fn check_declared_names(
+    body: &AstFunctionBody,
+    has_vars: bool,
+    position: Position,
+) -> ParseResult<()> {
+    let mut lexical_names = lexically_declared_names(body);
+    if lexical_names.is_empty() {
+        return Ok(());
+    }
+    lexical_names.sort_unstable();
+
+    // It is a Syntax Error if the LexicallyDeclaredNames of FunctionStatementList contains any duplicate entries.
+    if lexical_names.windows(2).any(|names| names[0] == names[1]) {
+        return Err(Error::general(
+            "lexical name declared multiple times",
+            position,
+        ));
+    }
+
+    let is_lexical = |name: Sym| lexical_names.binary_search(&name).is_ok();
+
+    // top level functions are var names too, but finding those doesn't need a walk over the statements
+    let may_conflict = has_vars
+        || body.statements().iter().any(|item| match item {
+            StatementListItem::Declaration(declaration) => match declaration.as_ref() {
+                Declaration::FunctionDeclaration(f) => is_lexical(f.name().sym()),
+                Declaration::GeneratorDeclaration(f) => is_lexical(f.name().sym()),
+                Declaration::AsyncFunctionDeclaration(f) => is_lexical(f.name().sym()),
+                Declaration::AsyncGeneratorDeclaration(f) => is_lexical(f.name().sym()),
+                Declaration::ClassDeclaration(_) | Declaration::Lexical(_) => false,
+            },
+            // could be a labelled function
+            StatementListItem::Statement(statement) => {
+                matches!(statement.as_ref(), Statement::Labelled(_))
+            }
+        });
+
+    // It is a Syntax Error if any element of the LexicallyDeclaredNames of FunctionStatementList also occurs in the
+    // VarDeclaredNames of FunctionStatementList.
+    if may_conflict && var_declared_names(body).into_iter().any(is_lexical) {
+        return Err(Error::general(
+            "lexical name declared in var names",
+            position,
+        ));
+    }
+
+    Ok(())
 }

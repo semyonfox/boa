@@ -10,7 +10,7 @@ use crate::{
     Declaration, Module, Script, StatementListItem, ToJsString,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
     expression::{
-        Identifier, NewTarget, SuperCall, access::SuperPropertyAccess,
+        Call, Expression, Identifier, NewTarget, SuperCall, access::SuperPropertyAccess,
         literal::ObjectMethodDefinition,
     },
     function::{
@@ -107,6 +107,17 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         self.scope
             .access_binding(name, self.direct_eval || self.with);
         ControlFlow::Continue(())
+    }
+
+    fn visit_call_mut(&mut self, node: &'ast mut Call) -> ControlFlow<Self::BreakTy> {
+        // the code of a direct eval may name `arguments`, which has to be created before it runs
+        if let Expression::Identifier(ident) = node.function().flatten()
+            && ident.sym() == Sym::EVAL
+        {
+            let name = NameRef::from_sym(Sym::ARGUMENTS, self.interner);
+            self.scope.access_binding(name, true);
+        }
+        node.visit_with_mut(self)
     }
 
     fn visit_block_mut(&mut self, node: &'ast mut Block) -> ControlFlow<Self::BreakTy> {
@@ -444,12 +455,17 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         node: &'ast mut ClassElement,
     ) -> ControlFlow<Self::BreakTy> {
         match node {
-            ClassElement::MethodDefinition(node) => self.visit_function_like(
-                &mut node.parameters,
-                &mut node.body,
-                &mut node.scopes,
-                node.contains_direct_eval,
-            ),
+            ClassElement::MethodDefinition(node) => {
+                if let ClassElementName::PropertyName(name) = &mut node.name {
+                    self.visit_property_name_mut(name)?;
+                }
+                self.visit_function_like(
+                    &mut node.parameters,
+                    &mut node.body,
+                    &mut node.scopes,
+                    node.contains_direct_eval,
+                )
+            }
             ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
                 self.visit_property_name_mut(&mut field.name)?;
                 if let Some(e) = &mut field.initializer {
@@ -822,6 +838,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         let name = node.name().to_js_string(self.interner);
         name_scope.create_immutable_binding(name, true);
         std::mem::swap(&mut self.scope, &mut name_scope);
+        // functions only know about their own directives, but all of a class is strict
+        let strict = std::mem::replace(&mut self.strict, true);
         if let Some(super_ref) = &mut node.super_ref {
             self.visit_expression_mut(super_ref)?;
         }
@@ -831,6 +849,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         for element in &mut *node.elements {
             self.visit_class_element_mut(element)?;
         }
+        self.strict = strict;
         std::mem::swap(&mut self.scope, &mut name_scope);
         node.name_scope = name_scope;
         ControlFlow::Continue(())
@@ -852,6 +871,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             name_scope = Some(scope);
         }
 
+        let strict = std::mem::replace(&mut self.strict, true);
         if let Some(super_ref) = &mut node.super_ref {
             self.visit_expression_mut(super_ref)?;
         }
@@ -861,6 +881,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         for element in &mut *node.elements {
             self.visit_class_element_mut(element)?;
         }
+        self.strict = strict;
         if let Some(mut scope) = name_scope {
             std::mem::swap(&mut self.scope, &mut scope);
         }
@@ -873,9 +894,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     ) -> ControlFlow<Self::BreakTy> {
         match node {
             ClassElement::MethodDefinition(node) => {
-                // the key isn't visited, but it belongs to the function around the class
-                if let ClassElementName::PropertyName(name) = node.name() {
-                    self.super_or_new_target |= contains_super_or_new_target(name);
+                if let ClassElementName::PropertyName(name) = &mut node.name {
+                    self.visit_property_name_mut(name)?;
                 }
                 let strict = node.body.strict();
                 self.visit_function_like(
@@ -1710,6 +1730,11 @@ fn function_declaration_instantiation(
             //     1. Append n to instantiatedVarNames.
             if instantiated_var_names.insert(n) {
                 let n_string = n.to_js_string(interner);
+
+                // the var starts out with the value of the arguments object
+                if n == arguments && arguments_object_needed && !function_names.contains(&n) {
+                    env.access_binding(&n_string, false);
+                }
 
                 // 2. Perform ! varEnv.CreateMutableBinding(n, false).
                 drop(var_env.create_mutable_binding(n_string, false));

@@ -1,5 +1,7 @@
 use crate::{
-    Context, JsExpect, JsResult, js_str, js_string,
+    Context, JsExpect, JsResult,
+    builtins::function::OrdinaryFunction,
+    js_str, js_string,
     object::PrivateElement,
     property::PropertyDescriptor,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
@@ -118,6 +120,11 @@ impl SetPrivateMethod {
             .__define_own_property__(&js_string!("name").into(), desc, &mut context.into())
             .expect("failed to set name property on private method");
 
+        value
+            .downcast_mut::<OrdinaryFunction>()
+            .expect("method must be function object")
+            .set_home_object(object.clone());
+
         object.borrow_mut().append_private_element(
             object.private_name(name),
             PrivateElement::Method(value.clone()),
@@ -156,6 +163,11 @@ impl SetPrivateSetter {
         let object = object
             .as_object()
             .expect("class prototype must be an object");
+
+        value
+            .downcast_mut::<OrdinaryFunction>()
+            .expect("setter must be function object")
+            .set_home_object(object.clone());
 
         object.borrow_mut().append_private_element(
             object.private_name(name),
@@ -198,6 +210,11 @@ impl SetPrivateGetter {
         let object = object
             .as_object()
             .expect("class prototype must be an object");
+
+        value
+            .downcast_mut::<OrdinaryFunction>()
+            .expect("getter must be function object")
+            .set_home_object(object.clone());
 
         object.borrow_mut().append_private_element(
             object.private_name(name),

@@ -275,11 +275,16 @@ where
 
         // `ComputedPropertyContains`: https://tc39.es/ecma262/#sec-static-semantics-computedpropertycontains
         fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
+            // an `eval` anywhere in a class can use the bindings around it
+            if self.0 == ContainsSymbol::DirectEval
+                && !matches!(node, ClassElement::MethodDefinition(_))
+            {
+                return node.visit_with(self);
+            }
+
             match node {
                 ClassElement::MethodDefinition(m) => {
-                    if self.0 == ContainsSymbol::DirectEval {
-                        return ControlFlow::Continue(());
-                    }
+                    self.visit_contains_eval(m.contains_direct_eval)?;
 
                     if let ClassElementName::PropertyName(name) = m.name() {
                         name.visit_with(self)
@@ -298,9 +303,7 @@ where
             node: &'ast PropertyDefinition,
         ) -> ControlFlow<Self::BreakTy> {
             if let PropertyDefinition::MethodDefinition(m) = node {
-                if self.0 == ContainsSymbol::DirectEval {
-                    return ControlFlow::Continue(());
-                }
+                self.visit_contains_eval(m.contains_direct_eval)?;
 
                 if self.0 == ContainsSymbol::MethodDefinition {
                     return ControlFlow::Break(());
@@ -1028,6 +1031,10 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
             self.visit(node)?;
         }
         ControlFlow::Continue(())
+    }
+
+    fn visit_case(&mut self, node: &'ast crate::statement::Case) -> ControlFlow<Self::BreakTy> {
+        self.visit(node.body())
     }
 
     fn visit_labelled_item(&mut self, node: &'ast LabelledItem) -> ControlFlow<Self::BreakTy> {
@@ -1896,6 +1903,11 @@ impl<'ast> Visitor<'ast> for LexicallyScopedDeclarationsVisitor<'_, 'ast> {
             .visit_statement_list(node.statement_list())
     }
 
+    // reached from the value and the case conditions of a `Switch`
+    fn visit_expression(&mut self, _: &'ast Expression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
     fn visit_export_declaration(
         &mut self,
         node: &'ast ExportDeclaration,
@@ -2451,6 +2463,10 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
             .retain(|name| !lexically_declared_names.contains(&(*name, false)));
 
         ControlFlow::Continue(())
+    }
+
+    fn visit_case(&mut self, node: &'ast crate::statement::Case) -> ControlFlow<Self::BreakTy> {
+        self.visit(node.body())
     }
 
     fn visit_try(&mut self, node: &'ast crate::statement::Try) -> ControlFlow<Self::BreakTy> {

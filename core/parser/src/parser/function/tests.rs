@@ -1,4 +1,7 @@
-use crate::parser::tests::{check_invalid_script, check_script_parser};
+use crate::{
+    Parser, Source,
+    parser::tests::{check_invalid_script, check_script_parser},
+};
 use boa_ast::{
     Declaration, Span, Statement, StatementList, StatementListItem,
     declaration::{LexicalDeclaration, Variable},
@@ -10,6 +13,7 @@ use boa_ast::{
         ArrowFunction, FormalParameter, FormalParameterList, FormalParameterListFlags,
         FunctionBody, FunctionDeclaration,
     },
+    scope::Scope,
     statement::Return,
 };
 use boa_interner::Interner;
@@ -139,6 +143,69 @@ fn check_duplicates_strict_off() {
 #[test]
 fn check_duplicates_strict_on() {
     check_invalid_script("'use strict'; function foo(a, a) {}");
+}
+
+/// Checks the early errors for names declared in a function body.
+#[test]
+fn check_body_declared_names() {
+    for body in [
+        "let a; let a",
+        "let a; class a {}",
+        "let a; var a",
+        "let a; { var a }",
+        "let a; switch (0) { case 0: var a }",
+        "let a; for (var a;;) break",
+        "let a; for (var a of []);",
+        "let g; function g() {}",
+        "let g; async function* g() {}",
+        "let g; l: function g() {}",
+    ] {
+        check_invalid_script(&format!("function f() {{ {body} }}"));
+        check_invalid_script(&format!("(() => {{ {body} }})"));
+        check_invalid_script(&format!("class C {{ static {{ {body} }} }}"));
+        // `Function()` parses only the body
+        assert!(
+            Parser::new(Source::from_bytes(body))
+                .parse_function_body(&mut Interner::default(), false, false)
+                .is_err(),
+            "{body}"
+        );
+    }
+    check_invalid_script("class C { m() { let a; let a } }");
+    for method in [
+        "get #x(a)",
+        "set #x()",
+        "set #x(a, b)",
+        "set x(...a)",
+        "set x(a,)",
+    ] {
+        check_invalid_script(&format!("class C {{ {method} {{}} }}"));
+    }
+    for method in [
+        "constructor",
+        "m",
+        "static m",
+        "set m",
+        "#m",
+        "set #m",
+        "async m",
+    ] {
+        check_invalid_script(&format!("class C {{ {method}(a) {{ let a }} }}"));
+        check_invalid_script(&format!("class C {{ {method}(a = 1) {{ 'use strict' }} }}"));
+    }
+
+    for body in [
+        "function g() {} function g() {} var g",
+        "'use strict'; function g() {} function g() {} var g",
+        "let a; { let a; function b() { var a } }",
+        "let a; { function a() {} }",
+        "let a; var b = () => { var a }",
+    ] {
+        let script = format!("function f() {{ {body} }} class C {{ static {{ {body} }} }}");
+        Parser::new(Source::from_bytes(&script))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .expect(body);
+    }
 }
 
 /// Checks basic function declaration parsing with automatic semicolon insertion.

@@ -224,3 +224,112 @@ fn class_method_key_uses_function_environment() {
         TestAction::assert("Object.hasOwn(child.method(), 'inherited')"),
     ]);
 }
+
+#[test]
+fn class_method_key_with_own_scopes() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function make(prefix) {
+                let count = 0;
+                const next = () => prefix + ++count;
+                return class Outer {
+                    [(function () { let key = next(); return (() => key)(); })()]() { return "function"; }
+                    static [class Inner { static key = next() + Inner.name; }.key]() { return "class"; }
+                    get [eval("let key = next(); (() => key)()")]() { return "eval"; }
+                };
+            }
+            var C = make("k");
+            var error;
+            try { class D { [(() => D)()]() {} } } catch (e) { error = e; }
+        "#}),
+        TestAction::assert_eq("new C().k1()", js_str!("function")),
+        TestAction::assert_eq("C.k2Inner()", js_str!("class")),
+        TestAction::assert_eq("new C().k3", js_str!("eval")),
+        TestAction::assert("error instanceof ReferenceError"),
+    ]);
+}
+
+#[test]
+fn class_field_keys_are_evaluated_in_order() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var log = [];
+            var key = (name) => ({ toString() { log.push(name); return name; } });
+            class C {
+                static [key("a")] = log.push("init a");
+                [key("b")] = 0;
+                static [key("c")] = log.push("init c");
+                [key("d")]() {}
+            }
+        "#}),
+        TestAction::assert_eq("log.join()", js_str!("a,b,c,d,init a,init c")),
+    ]);
+}
+
+#[test]
+fn eval_in_methods_uses_outer_bindings() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function f() {
+                let x = "x";
+                class C {
+                    [eval("x")]() { return eval("x + 1"); }
+                    field = eval("x + 2");
+                    static #secret = eval("x + 3");
+                    static { this.block = eval("x + 4") + C.#secret; }
+                }
+                let object = { get [eval("x")]() { return eval("x + 5"); } };
+                return [new C().x(), new C().field, C.block, object.x].join();
+            }
+        "#}),
+        TestAction::assert_eq("f()", js_str!("x1,x2,x4x3,x5")),
+    ]);
+}
+
+#[test]
+fn super_in_field_initializers() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class B {
+                get q() { return "bq"; }
+                static get q() { return "static bq"; }
+            }
+            class A extends B {
+                get q() { return "aq"; }
+                field = super.q;
+                ["computed"] = super.q;
+                arrow = () => super.q;
+                #secret = super.q;
+                #secretArrow = () => super.q;
+                static field = super.q;
+                all() {
+                    return [this.field, this.computed, this.arrow(), this.#secret, this.#secretArrow()].join();
+                }
+            }
+            class Base { field = super.toString; }
+            class P extends B {
+                get q() { return "pq"; }
+                static get q() { return "static pq"; }
+                get #x() { return super.q; }
+                set #x(v) { this.set = super.q + v; }
+                static #m() { return super.q; }
+                // eval, as a plain `super` without a home object falls back to `this`
+                static get #y() { return eval("super.q"); }
+                static set #y(v) { this.set = eval("super.q") + v; }
+                all() {
+                    this.#x = 1;
+                    return [this.#x, this.set].join();
+                }
+                static all() {
+                    this.#y = 1;
+                    return [this.#m.call({}), this.#y, this.set].join();
+                }
+            }
+        "#}),
+        TestAction::assert_eq("new A().all()", js_str!("bq,bq,bq,bq,bq")),
+        TestAction::assert_eq("A.field", js_str!("static bq")),
+        TestAction::assert("new Base().field === Object.prototype.toString"),
+        TestAction::assert_eq("new P().all()", js_str!("bq,bq1")),
+        TestAction::assert_eq("P.all()", js_str!("static bq,static bq,static bq1")),
+    ]);
+}

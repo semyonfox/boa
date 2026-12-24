@@ -104,6 +104,18 @@ impl PushClassPrivateGetter {
             .as_object()
             .js_expect("class must be function object")?;
 
+        // the class constructor has the prototype as home object, instance accessors share it
+        let home_object = object
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("class must be function object")?
+            .get_home_object()
+            .js_expect("class must have a home object")?
+            .clone();
+        value
+            .downcast_mut::<OrdinaryFunction>()
+            .js_expect("getter must be function object")?
+            .set_home_object(home_object);
+
         object
             .downcast_mut::<OrdinaryFunction>()
             .js_expect("class must be function object")?
@@ -149,6 +161,18 @@ impl PushClassPrivateSetter {
         let object = object
             .as_object()
             .js_expect("class must be function object")?;
+
+        // the class constructor has the prototype as home object, instance accessors share it
+        let home_object = object
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("class must be function object")?
+            .get_home_object()
+            .js_expect("class must have a home object")?
+            .clone();
+        value
+            .downcast_mut::<OrdinaryFunction>()
+            .js_expect("setter must be function object")?
+            .set_home_object(home_object);
 
         object
             .downcast_mut::<OrdinaryFunction>()

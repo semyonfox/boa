@@ -36,10 +36,17 @@ impl PushClassField {
             .as_object()
             .js_expect("class must be function object")?;
 
+        // instance fields have the prototype as home object, same as the class constructor
+        let home_object = class
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("class must be function object")?
+            .get_home_object()
+            .js_expect("class must have a home object")?
+            .clone();
         function
             .downcast_mut::<OrdinaryFunction>()
             .js_expect("field value must be function object")?
-            .set_home_object(class.clone());
+            .set_home_object(home_object);
 
         class
             .downcast_mut::<OrdinaryFunction>()
@@ -91,10 +98,17 @@ impl PushClassFieldPrivate {
             .as_object()
             .js_expect("class must be function object")?;
 
+        // instance fields have the prototype as home object, same as the class constructor
+        let home_object = class
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("class must be function object")?
+            .get_home_object()
+            .js_expect("class must have a home object")?
+            .clone();
         function
             .downcast_mut::<OrdinaryFunction>()
             .js_expect("field value must be function object")?
-            .set_home_object(class.clone());
+            .set_home_object(home_object);
 
         class
             .downcast_mut::<OrdinaryFunction>()

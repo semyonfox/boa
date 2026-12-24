@@ -507,6 +507,23 @@ fn bigger_switch_example() {
     ]);
 }
 
+// only the statements of a case can declare a var, not the functions in its condition
+#[test]
+fn switch_case_condition_declares_nothing() {
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r#"
+            {
+                let a = "a", b = "b";
+                switch (1) {
+                    case function () { var a; function b() {} }: break;
+                    case (() => { var c = 1; return c; })(): let c = "c"; a + b + c;
+                }
+            }
+        "#},
+        js_str!("abc"),
+    )]);
+}
+
 #[test]
 fn break_labelled_if_statement() {
     run_test_actions([TestAction::assert_eq(

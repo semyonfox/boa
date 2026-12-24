@@ -200,3 +200,41 @@ fn eval_created_bindings_can_be_deleted_5333() {
         ),
     ]);
 }
+
+#[test]
+fn direct_eval_can_use_arguments() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function sloppy() { return eval("arguments.length"); }
+            function strict() { "use strict"; return eval("arguments.length"); }
+            function arrow() { return (() => eval("arguments.length"))(); }
+            function defaults(a, b = eval("arguments.length")) { return b; }
+            function mapped(a) { eval("arguments[0] = 5"); return a; }
+            function mappedParameter(a) { return eval("a = 6; arguments[0]"); }
+            function parameter(arguments) { return eval("arguments"); }
+            function lexical() { let arguments = 7; return eval("arguments"); }
+            function variable(a = 0) { var arguments; return eval("arguments.length"); }
+            class C {
+                method() { return eval("arguments.length"); }
+                static { this.block = eval("arguments.length"); }
+            }
+            class Field { field = eval("arguments"); }
+        "#}),
+        TestAction::assert_eq("sloppy(1, 2, 3)", 3),
+        TestAction::assert_eq("strict(1, 2, 3)", 3),
+        TestAction::assert_eq("arrow(1, 2, 3)", 3),
+        TestAction::assert_eq("defaults(1)", 1),
+        TestAction::assert_eq("mapped(1)", 5),
+        TestAction::assert_eq("mappedParameter(1)", 6),
+        TestAction::assert_eq("parameter(4)", 4),
+        TestAction::assert_eq("lexical(1)", 7),
+        TestAction::assert_eq("variable(1, 2)", 2),
+        TestAction::assert_eq("new C().method(1, 2)", 2),
+        TestAction::assert_eq("C.block", 0),
+        TestAction::assert_native_error(
+            "new Field()",
+            JsNativeErrorKind::Syntax,
+            "invalid `arguments` reference inside eval",
+        ),
+    ]);
+}

@@ -10,7 +10,11 @@ use crate::{
             AssignmentExpression, AsyncGeneratorMethod, AsyncMethod, BindingIdentifier,
             GeneratorMethod, LeftHandSideExpression, PropertyName,
         },
-        function::{FUNCTION_BREAK_TOKENS, FunctionBody, UniqueFormalParameters},
+        function::{
+            FUNCTION_BREAK_TOKENS, FormalParameter, FunctionBody, UniqueFormalParameters,
+            check_declared_names,
+        },
+        name_in_lexically_declared_names,
         statement::StatementList,
     },
     source::ReadChar,
@@ -18,9 +22,7 @@ use crate::{
 use ast::{
     function::FunctionBody as AstFunctionBody,
     function::PrivateName,
-    operations::{
-        check_labels, contains_invalid_object_literal, lexically_declared_names, var_declared_names,
-    },
+    operations::{check_labels, contains_invalid_object_literal},
     property::MethodDefinitionKind,
 };
 use boa_ast::{
@@ -31,11 +33,13 @@ use boa_ast::{
         ClassMethodDefinition, FormalParameterList, FunctionExpression, PrivateFieldDefinition,
         StaticBlockBody,
     },
-    operations::{ContainsSymbol, contains, contains_arguments},
+    operations::{
+        ContainsSymbol, bound_names, contains, contains_arguments, lexically_declared_names,
+    },
 };
 use boa_interner::{Interner, Sym};
 use boa_macros::utf16;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 /// Class declaration parsing.
 ///
@@ -156,6 +160,10 @@ where
     );
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        // all parts of a class are strict mode code
+        let strict = cursor.strict();
+        cursor.set_strict(true);
+
         let token = cursor.peek(0, interner).or_abrupt()?;
         let super_ref = match token.kind() {
             TokenKind::Keyword((Keyword::Extends, true)) => {
@@ -172,16 +180,13 @@ where
 
         cursor.expect(Punctuator::OpenBlock, "class tail", interner)?;
 
-        // Temporarily disable strict mode because "strict" may be parsed as a keyword.
-        let strict = cursor.strict();
-        cursor.set_strict(false);
         let token = cursor.peek(0, interner).or_abrupt()?;
         let token_span_end = token.span().end();
         let is_close_block = token.kind() == &TokenKind::Punctuator(Punctuator::CloseBlock);
-        cursor.set_strict(strict);
 
         if is_close_block {
             cursor.advance(interner);
+            cursor.set_strict(strict);
             Ok((super_ref, None, Vec::new(), token_span_end))
         } else {
             let body_start = cursor.peek(0, interner).or_abrupt()?.span().start();
@@ -192,6 +197,8 @@ where
                 .expect(Punctuator::CloseBlock, "class tail", interner)?
                 .span()
                 .start();
+            // the token after the class isn't read yet, so it gets the outer strictness
+            cursor.set_strict(strict);
 
             if super_ref.is_none()
                 && let Some(constructor) = &constructor
@@ -248,12 +255,9 @@ where
             interner,
         )?;
 
-        let strict = cursor.strict();
-        cursor.set_strict(true);
         let lhs = LeftHandSideExpression::new(self.allow_yield, self.allow_await)
             .parse(cursor, interner)?
             .try_into_expression()?;
-        cursor.set_strict(strict);
 
         Ok(lhs)
     }
@@ -299,10 +303,6 @@ where
         let mut elements = Vec::new();
         let mut private_elements_names = FxHashMap::default();
 
-        // The identifier "static" is forbidden in strict mode but used as a keyword in classes.
-        // Because of this, strict mode has to temporarily be disabled while parsing class field names.
-        let strict = cursor.strict();
-        cursor.set_strict(false);
         loop {
             let tally = cursor.tally();
             let token = cursor.peek(0, interner).or_abrupt()?;
@@ -488,8 +488,6 @@ where
             elements.push(element);
         }
 
-        cursor.set_strict(strict);
-
         Ok((constructor, elements))
     }
 }
@@ -595,14 +593,12 @@ where
         let element = match token.kind() {
             TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
                 cursor.advance(interner);
-                let strict = cursor.strict();
-                cursor.set_strict(true);
 
                 let parameters =
                     UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
                 let body =
                     FunctionBody::new(false, false, "class constructor").parse(cursor, interner)?;
-                cursor.set_strict(strict);
+                check_parameters(&parameters, &body, position, interner)?;
 
                 let span = Some(start_linear_span.union(body.linear_pos_end()));
 
@@ -621,77 +617,20 @@ where
             }
             TokenKind::Punctuator(Punctuator::OpenBlock) if r#static => {
                 cursor.advance(interner);
-                let (statement_list, end) = if let Some(token) =
+                let block_start = position;
+                let body = if let Some(token) =
                     cursor.next_if(TokenKind::Punctuator(Punctuator::CloseBlock), interner)?
                 {
-                    (ast::StatementList::default(), token.span().end())
+                    AstFunctionBody::new(
+                        ast::StatementList::default(),
+                        Span::new(block_start, token.span().end()),
+                    )
                 } else {
-                    let strict = cursor.strict();
-                    cursor.set_strict(true);
                     let position = cursor.peek(0, interner).or_abrupt()?.span().start();
+                    let tally = cursor.tally();
                     let (statement_list, _end) =
                         StatementList::new(false, true, false, &FUNCTION_BREAK_TOKENS, false, true)
                             .parse(cursor, interner)?;
-
-                    let mut lexical_names = FxHashSet::default();
-
-                    // It is a Syntax Error if the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList contains any duplicate entries.
-                    for name in &lexically_declared_names(&statement_list) {
-                        if !lexical_names.insert(*name) {
-                            return Err(Error::general(
-                                "lexical name declared multiple times",
-                                position,
-                            ));
-                        }
-                    }
-
-                    // It is a Syntax Error if any element of the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList also occurs in the VarDeclaredNames of
-                    // ClassStaticBlockStatementList.
-                    for name in var_declared_names(&statement_list) {
-                        if lexical_names.contains(&name) {
-                            return Err(Error::general(
-                                "lexical name declared in var names",
-                                position,
-                            ));
-                        }
-                    }
-
-                    // It is a Syntax Error if ContainsDuplicateLabels of
-                    // ClassStaticBlockStatementList with argument « » is true.
-                    // It is a Syntax Error if ContainsUndefinedBreakTarget of
-                    // ClassStaticBlockStatementList with argument « » is true.
-                    // It is a Syntax Error if ContainsUndefinedContinueTarget of
-                    // ClassStaticBlockStatementList with arguments « » and « » is true.
-                    check_labels(&statement_list).map_err(|error| {
-                        Error::lex(LexError::Syntax(error.message(interner).into(), position))
-                    })?;
-
-                    // It is a Syntax Error if ContainsArguments of ClassStaticBlockStatementList is true.
-                    if contains_arguments(&statement_list) {
-                        return Err(Error::general(
-                            "'arguments' not allowed in class static block",
-                            position,
-                        ));
-                    }
-
-                    // It is a Syntax Error if ClassStaticBlockStatementList Contains SuperCall is true.
-                    if contains(&statement_list, ContainsSymbol::SuperCall) {
-                        return Err(Error::general("invalid super usage", position));
-                    }
-
-                    // It is a Syntax Error if ClassStaticBlockStatementList Contains await is true.
-                    if contains(&statement_list, ContainsSymbol::AwaitExpression) {
-                        return Err(Error::general("invalid await usage", position));
-                    }
-
-                    if contains_invalid_object_literal(&statement_list) {
-                        return Err(Error::lex(LexError::Syntax(
-                            "invalid object literal in class static block statement list".into(),
-                            position,
-                        )));
-                    }
 
                     let end = cursor
                         .expect(
@@ -702,14 +641,54 @@ where
                         .span()
                         .end();
 
-                    cursor.set_strict(strict);
+                    let body = AstFunctionBody::new(statement_list, Span::new(block_start, end));
 
-                    (statement_list, end)
+                    let has_vars = cursor.tally().vars != tally.vars;
+                    // var names never leave the block, so enclosing checks don't need to look for these
+                    cursor.tally_mut().vars = tally.vars;
+
+                    check_declared_names(&body, has_vars, position)?;
+
+                    let statement_list = body.statement_list();
+
+                    // It is a Syntax Error if ContainsDuplicateLabels of
+                    // ClassStaticBlockStatementList with argument « » is true.
+                    // It is a Syntax Error if ContainsUndefinedBreakTarget of
+                    // ClassStaticBlockStatementList with argument « » is true.
+                    // It is a Syntax Error if ContainsUndefinedContinueTarget of
+                    // ClassStaticBlockStatementList with arguments « » and « » is true.
+                    check_labels(statement_list).map_err(|error| {
+                        Error::lex(LexError::Syntax(error.message(interner).into(), position))
+                    })?;
+
+                    // It is a Syntax Error if ContainsArguments of ClassStaticBlockStatementList is true.
+                    if contains_arguments(statement_list) {
+                        return Err(Error::general(
+                            "'arguments' not allowed in class static block",
+                            position,
+                        ));
+                    }
+
+                    // It is a Syntax Error if ClassStaticBlockStatementList Contains SuperCall is true.
+                    if contains(statement_list, ContainsSymbol::SuperCall) {
+                        return Err(Error::general("invalid super usage", position));
+                    }
+
+                    // It is a Syntax Error if ClassStaticBlockStatementList Contains await is true.
+                    if contains(statement_list, ContainsSymbol::AwaitExpression) {
+                        return Err(Error::general("invalid await usage", position));
+                    }
+
+                    if contains_invalid_object_literal(statement_list) {
+                        return Err(Error::lex(LexError::Syntax(
+                            "invalid object literal in class static block statement list".into(),
+                            position,
+                        )));
+                    }
+
+                    body
                 };
-                function::ClassElement::StaticBlock(StaticBlockBody::new(AstFunctionBody::new(
-                    statement_list,
-                    Span::new(position, end),
-                )))
+                function::ClassElement::StaticBlock(StaticBlockBody::new(body))
             }
             TokenKind::Punctuator(Punctuator::Mul) => {
                 let token = cursor.peek(1, interner).or_abrupt()?;
@@ -721,12 +700,9 @@ where
                         token.span().start(),
                     ));
                 }
-                let strict = cursor.strict();
-                cursor.set_strict(true);
                 let (class_element_name, params, body) =
                     GeneratorMethod::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
-                cursor.set_strict(strict);
 
                 let name = match class_element_name {
                     ClassElementName::PropertyName(name) => {
@@ -786,12 +762,9 @@ where
                             }
                             _ => {}
                         }
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let (class_element_name, params, body) =
                             AsyncGeneratorMethod::new(self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?;
-                        cursor.set_strict(strict);
 
                         let name = match class_element_name {
                             ClassElementName::PropertyName(name) => {
@@ -827,12 +800,9 @@ where
                     }
                     _ => {
                         let name_position = token.span().start();
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let (class_element_name, params, body) =
                             AsyncMethod::new(self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?;
-                        cursor.set_strict(strict);
 
                         let name = match class_element_name {
                             ClassElementName::PropertyName(name) => {
@@ -878,7 +848,6 @@ where
             TokenKind::IdentifierName((Sym::GET, ContainsEscapeSequence(false))) if is_keyword => {
                 cursor.advance(interner);
                 let token = cursor.peek(0, interner).or_abrupt()?;
-                let start = token.span().start();
                 match token.kind() {
                     TokenKind::PrivateIdentifier(Sym::CONSTRUCTOR) => {
                         return Err(Error::general(
@@ -890,26 +859,14 @@ where
                         let name = *name;
                         let name_span = token.span();
                         cursor.advance(interner);
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
-                        let params =
-                            UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
+                        cursor.expect(Punctuator::OpenParen, "class getter", interner)?;
+                        cursor.expect(Punctuator::CloseParen, "class getter", interner)?;
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
-                        // Early Error: It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
-                        // and IsSimpleParameterList of UniqueFormalParameters is false.
-                        if body.strict() && !params.is_simple() {
-                            return Err(Error::lex(LexError::Syntax(
-                            "Illegal 'use strict' directive in function with non-simple parameter list"
-                                .into(),
-                                start,
-                        )));
-                        }
-                        cursor.set_strict(strict);
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name, name_span)),
-                            params,
+                            FormalParameterList::default(),
                             body,
                             MethodDefinitionKind::Get,
                             r#static,
@@ -943,11 +900,8 @@ where
                             interner,
                         )?;
 
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let body = FunctionBody::new(false, false, "class getter")
                             .parse(cursor, interner)?;
-                        cursor.set_strict(strict);
 
                         if r#static && name.literal().map(Identifier::sym) == Some(Sym::PROTOTYPE) {
                             return Err(Error::general(
@@ -992,24 +946,12 @@ where
                         let name = *name;
                         let name_span = token.span();
                         cursor.advance(interner);
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
-                        let params =
-                            UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
+                        let params = parse_setter_parameter(cursor, interner)?;
 
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
-                        // Early Error: It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
-                        // and IsSimpleParameterList of UniqueFormalParameters is false.
-                        if body.strict() && !params.is_simple() {
-                            return Err(Error::lex(LexError::Syntax(
-                            "Illegal 'use strict' directive in function with non-simple parameter list"
-                                .into(),
-                                start,
-                        )));
-                        }
-                        cursor.set_strict(strict);
+                        check_parameters(&params, &body, start, interner)?;
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name, name_span)),
                             params,
@@ -1034,23 +976,11 @@ where
                     | TokenKind::Punctuator(Punctuator::OpenBracket) => {
                         let name = PropertyName::new(self.allow_yield, self.allow_await)
                             .parse(cursor, interner)?;
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
-                        let params =
-                            UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
+                        let params = parse_setter_parameter(cursor, interner)?;
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
-                        // Early Error: It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
-                        // and IsSimpleParameterList of UniqueFormalParameters is false.
-                        if body.strict() && !params.is_simple() {
-                            return Err(Error::lex(LexError::Syntax(
-                            "Illegal 'use strict' directive in function with non-simple parameter list"
-                                .into(),
-                                start,
-                        )));
-                        }
-                        cursor.set_strict(strict);
+                        check_parameters(&params, &body, start, interner)?;
                         if r#static && name.literal().map(Identifier::sym) == Some(Sym::PROTOTYPE) {
                             return Err(Error::general(
                                 "class may not have static method definitions named 'prototype'",
@@ -1094,13 +1024,10 @@ where
                 match token.kind() {
                     TokenKind::Punctuator(Punctuator::Assign) => {
                         cursor.advance(interner);
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let mut rhs =
                             AssignmentExpression::new(true, self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
-                        cursor.set_strict(strict);
                         let function_name = interner.get_or_intern(
                             [utf16!("#"), interner.resolve_expect(name).utf16()]
                                 .concat()
@@ -1121,22 +1048,12 @@ where
                         }
                     }
                     TokenKind::Punctuator(Punctuator::OpenParen) => {
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let params =
                             UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
-                        // Early Error: It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
-                        // and IsSimpleParameterList of UniqueFormalParameters is false.
-                        if body.strict() && !params.is_simple() {
-                            return Err(Error::lex(LexError::Syntax(
-                                "Illegal 'use strict' directive in function with non-simple parameter list".into(),
-                                start,
-                            )));
-                        }
-                        cursor.set_strict(strict);
+                        check_parameters(&params, &body, start, interner)?;
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name, name_span)),
                             params,
@@ -1187,13 +1104,10 @@ where
                             }
                         }
                         cursor.advance(interner);
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let mut rhs =
                             AssignmentExpression::new(true, self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
-                        cursor.set_strict(strict);
                         if let Some(name) = name.literal() {
                             rhs.set_anonymous_function_definition_name(&name);
                         }
@@ -1211,24 +1125,13 @@ where
                                 start,
                             ));
                         }
-                        let strict = cursor.strict();
-                        cursor.set_strict(true);
                         let params =
                             UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
 
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
-                        // Early Error: It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
-                        // and IsSimpleParameterList of UniqueFormalParameters is false.
-                        if body.strict() && !params.is_simple() {
-                            return Err(Error::lex(LexError::Syntax(
-                            "Illegal 'use strict' directive in function with non-simple parameter list"
-                                .into(),
-                                start,
-                        )));
-                        }
-                        cursor.set_strict(strict);
+                        check_parameters(&params, &body, start, interner)?;
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PropertyName(name),
                             params,
@@ -1304,4 +1207,53 @@ where
 
         Ok((None, Some(element)))
     }
+}
+
+/// Checks the early errors between the parameters of a method and its body.
+fn check_parameters(
+    parameters: &FormalParameterList,
+    body: &AstFunctionBody,
+    position: Position,
+    interner: &Interner,
+) -> ParseResult<()> {
+    // It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true and
+    // IsSimpleParameterList of UniqueFormalParameters is false.
+    if body.strict() && !parameters.is_simple() {
+        return Err(Error::lex(LexError::Syntax(
+            "Illegal 'use strict' directive in function with non-simple parameter list".into(),
+            position,
+        )));
+    }
+
+    // It is a Syntax Error if any element of the BoundNames of UniqueFormalParameters also occurs in the
+    // LexicallyDeclaredNames of FunctionBody.
+    let lexical_names = lexically_declared_names(body);
+    if lexical_names.is_empty() {
+        return Ok(());
+    }
+    name_in_lexically_declared_names(&bound_names(parameters), &lexical_names, position, interner)
+}
+
+/// Parses the only parameter of a setter, and the parentheses around it.
+fn parse_setter_parameter<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<FormalParameterList> {
+    let position = cursor
+        .expect(Punctuator::OpenParen, "class setter", interner)?
+        .span()
+        .end();
+    let parameters: FormalParameterList = FormalParameter::new(false, false)
+        .parse(cursor, interner)?
+        .into();
+    cursor.expect(Punctuator::CloseParen, "class setter", interner)?;
+
+    // Early Error: UniqueFormalParameters : FormalParameters
+    if parameters.has_duplicates() {
+        return Err(Error::lex(LexError::Syntax(
+            "duplicate parameter name not allowed in unique formal parameters".into(),
+            position,
+        )));
+    }
+    Ok(parameters)
 }

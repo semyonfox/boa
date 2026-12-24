@@ -1,4 +1,7 @@
-use crate::parser::tests::check_script_parser;
+use crate::{
+    Parser, Source,
+    parser::tests::{check_invalid_script, check_script_parser},
+};
 use boa_ast::{
     Declaration, Expression, Span, Statement, StatementList, StatementListItem,
     declaration::{LexicalDeclaration, Variable, VariableList},
@@ -12,6 +15,7 @@ use boa_ast::{
         FormalParameterList, FunctionBody, FunctionExpression,
     },
     property::MethodDefinitionKind,
+    scope::Scope,
 };
 use boa_interner::Interner;
 use boa_macros::utf16;
@@ -254,4 +258,31 @@ fn check_non_reserved_keyword_as_identifier() {
         .into()],
         interner,
     );
+}
+
+#[test]
+fn class_is_strict_but_the_code_after_it_is_not() {
+    for js in [
+        "class C { [(function (a, a) {}, 'a')]() {} }",
+        "class C { [(function () { return 010 }, 'a')]() {} }",
+        "class C { static [(function () { with ({}) {} }, 'a')] = 1 }",
+        "class C { get [eval = 'a']() {} }",
+        "class C { 010() {} }",
+        r"class C { a() {} '\01'() {} }",
+        "(class { [010]; })",
+    ] {
+        check_invalid_script(js);
+    }
+
+    for js in [
+        "class C {} 010",
+        "class C { a = 1 } 010",
+        "class C { [(class {}, 'a')]() {} }\n010; with ({}) {}",
+        "(class { static {} }, 010)",
+        "class C { static() {} let; yield() {} get static() {} static static } 010",
+    ] {
+        Parser::new(Source::from_bytes(js))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .unwrap_or_else(|error| panic!("failed to parse `{js}`: {error}"));
+    }
 }
