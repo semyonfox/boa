@@ -1,6 +1,7 @@
 //! All methods for serializing a [`JsValue`] into a [`JsValueStore`].
 
 use crate::store::{JsValueStore, StringStore, ValueStoreInner, unsupported_type};
+use boa_engine::ast::stack;
 use boa_engine::builtins::array_buffer::{AlignedVec, ArrayBuffer};
 use boa_engine::builtins::error::Error;
 use boa_engine::object::builtins::{
@@ -311,7 +312,9 @@ pub(super) fn try_from_js_value(
         JsVariant::BigInt(b) => Ok(JsValueStore::new(ValueStoreInner::BigInt(
             b.as_inner().clone(),
         ))),
-        JsVariant::Object(ref o) => try_from_js_object(o, transfer, seen, context),
+        JsVariant::Object(ref o) => {
+            stack::descend(|| try_from_js_object(o, transfer, seen, context))?
+        }
 
         // Symbols cannot be transferred/cloned.
         JsVariant::Symbol(_) => Err(unsupported_type()),

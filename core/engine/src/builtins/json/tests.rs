@@ -1,7 +1,9 @@
 use boa_macros::js_str;
 use indoc::indoc;
 
-use crate::{JsNativeErrorKind, JsValue, TestAction, js_string, run_test_actions};
+use crate::{
+    JsNativeErrorKind, JsValue, TestAction, error::RuntimeLimitError, js_string, run_test_actions,
+};
 
 #[test]
 fn json_sanity() {
@@ -360,5 +362,21 @@ fn json_stringify_cyclic_nested_object_throws_type_error() {
         "var a = {}; var b = { a }; a.b = b; JSON.stringify(a);",
         JsNativeErrorKind::Type,
         "cyclic object value",
+    )]);
+}
+
+#[test]
+fn json_endless_nesting_is_limited() {
+    run_test_actions([TestAction::assert_runtime_limit_error(
+        "function f() { return { a: { toJSON: f } } } JSON.stringify(f())",
+        RuntimeLimitError::Recursion,
+    )]);
+}
+
+#[test]
+fn json_endless_reviver_is_limited() {
+    run_test_actions([TestAction::assert_runtime_limit_error(
+        "JSON.parse('[0, 0]', function (k, v) { if (k === '0') this[1] = [0, 0]; return v })",
+        RuntimeLimitError::Recursion,
     )]);
 }

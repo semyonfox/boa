@@ -9,6 +9,7 @@ use crate::{
     object::JsObject,
     property::{CompletePropertyDescriptor, PropertyKey},
 };
+use boa_ast::stack;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
@@ -61,7 +62,7 @@ impl JsValue {
             Value::Array(vec) => {
                 let mut arr = Vec::with_capacity(vec.len());
                 for val in vec {
-                    arr.push(Self::from_json(val, context)?);
+                    arr.push(stack::descend(|| Self::from_json(val, context))??);
                 }
                 Ok(Array::create_array_from_list(arr, context).into())
             }
@@ -69,7 +70,7 @@ impl JsValue {
                 let js_obj = JsObject::with_object_proto(context.intrinsics());
                 for (key, value) in obj {
                     let property = CompletePropertyDescriptor::Data {
-                        value: Self::from_json(value, context)?,
+                        value: stack::descend(|| Self::from_json(value, context))??,
                         writable: true,
                         enumerable: true,
                         configurable: true,
@@ -145,8 +146,9 @@ impl JsValue {
                         .properties()
                         .get(&property_key)
                         .and_then(|x| {
-                            x.value()
-                                .map(|val| val.to_json_inner(context, seen_objects))
+                            x.value().map(|val| {
+                                stack::descend(|| val.to_json_inner(context, seen_objects))?
+                            })
                         })
                         .unwrap_or(Ok(Some(Value::Null)))
                 };
@@ -371,5 +373,21 @@ mod tests {
             })),
             object_with_undefined.to_json(&mut context).unwrap()
         );
+    }
+
+    #[test]
+    fn too_deep_values() {
+        run_test_actions([TestAction::inspect_context(|ctx| {
+            let mut nested = || {
+                ctx.eval(crate::Source::from_bytes(
+                    "var a = []; for (var i = 0; i < 200000; i++) a = [a]; a",
+                ))
+                .unwrap()
+            };
+            let (a, b) = (nested(), nested());
+            assert!(a.to_json(ctx).unwrap_err().as_engine().is_some());
+            let equal = a.deep_strict_equals(&b, ctx);
+            assert!(equal.unwrap_err().as_engine().is_some());
+        })]);
     }
 }

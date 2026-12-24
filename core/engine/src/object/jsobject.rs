@@ -20,6 +20,7 @@ use crate::{
     property::{CompletePropertyDescriptor, PropertyDescriptor, PropertyKey},
     value::PreferredType,
 };
+use boa_ast::stack;
 use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, Trace};
 use core::ptr::fn_addr_eq;
 use std::collections::HashSet;
@@ -517,8 +518,8 @@ impl JsObject {
             Ok(true)
         }
 
-        let addr_l = std::ptr::from_ref::<Self>(lhs) as usize;
-        let addr_r = std::ptr::from_ref::<Self>(rhs) as usize;
+        let addr_l = std::ptr::from_ref(lhs.as_ref()).addr();
+        let addr_r = std::ptr::from_ref(rhs.as_ref()).addr();
 
         if addr_r == addr_l {
             return Ok(true);
@@ -534,10 +535,10 @@ impl JsObject {
         encounters.insert(addr_r);
 
         // Make sure we clean up after the recursion.
-        let result = key_loop(lhs, rhs, encounters, context);
+        let result = stack::descend(|| key_loop(lhs, rhs, encounters, context));
         encounters.remove(&addr_l);
         encounters.remove(&addr_r);
-        result
+        result?
     }
 
     /// Checks that all own property keys and values are equal (recursively).

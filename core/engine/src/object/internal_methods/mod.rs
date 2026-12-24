@@ -7,6 +7,8 @@
 
 use std::ops::{Deref, DerefMut};
 
+use boa_ast::stack;
+
 use super::{
     JsPrototype, PROTOTYPE,
     shape::slot::{Slot, SlotAttributes},
@@ -695,7 +697,9 @@ pub(crate) fn ordinary_has_property(
             // 5. If parent is not null, then
             // a. Return ? parent.[[HasProperty]](P).
             // 6. Return false.
-            .map_or(Ok(false), |obj| obj.__has_property__(key, context))
+            .map_or(Ok(false), |obj| {
+                stack::descend(|| obj.__has_property__(key, context))?
+            })
     }
 }
 
@@ -722,7 +726,7 @@ pub(crate) fn ordinary_get(
                 context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
                 // c. Return ? parent.[[Get]](P, Receiver).
-                parent.__get__(key, receiver, context)
+                stack::descend(|| parent.__get__(key, receiver, context))?
             }
             // b. If parent is null, return undefined.
             else {
@@ -775,7 +779,7 @@ pub(crate) fn ordinary_try_get(
                 context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
                 // c. Return ? parent.[[Get]](P, Receiver).
-                parent.__try_get__(key, receiver, context)
+                stack::descend(|| parent.__try_get__(key, receiver, context))?
             }
             // b. If parent is null, return undefined.
             else {
@@ -836,7 +840,7 @@ pub(crate) fn ordinary_set(
         context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
         // i. Return ? parent.[[Set]](P, V, Receiver).
-        return parent.__set__(key, value, receiver, context);
+        return stack::descend(|| parent.__set__(key, value, receiver, context))?;
     }
     // c. Else,
     else {

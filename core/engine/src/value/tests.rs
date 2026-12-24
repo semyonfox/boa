@@ -471,6 +471,26 @@ fn display_object_indent() {
 }
 
 #[test]
+fn display_cycles() {
+    run_test_actions([
+        TestAction::assert_with_op("var e = new Error(); e.message = [e]; e", |v, _| {
+            v.display().to_string().starts_with("Error: [ [Cycle] ]")
+        }),
+        TestAction::assert_with_op("var a = []; a[0] = Promise.resolve(a); a", |v, _| {
+            v.display().to_string() == "[ Promise { [ [Cycle] ] } ]"
+        }),
+        TestAction::assert_with_op(
+            "var r, p = new Promise((_, f) => r = f); r(p); p",
+            |v, _| v.display().to_string() == "Promise { <rejected> [Cycle] }",
+        ),
+        // the same error twice is not a cycle
+        TestAction::assert_with_op("e.message = ''; [e, e]", |v, _| {
+            !v.display().to_string().contains("[Cycle]")
+        }),
+    ]);
+}
+
+#[test]
 fn to_integer_or_infinity() {
     run_test_actions([TestAction::inspect_context(|ctx| {
         assert_eq!(

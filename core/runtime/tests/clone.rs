@@ -27,3 +27,16 @@ fn clone(#[files("tests/clone/**/*.js")] path: PathBuf) {
         panic!("Execution error: {e}");
     }
 }
+
+#[test]
+fn clone_too_deep_value() {
+    let context = &mut Context::default();
+    boa_runtime::clone::register(None, context).unwrap();
+    let mut clone_nested = |depth: u32| {
+        let code =
+            format!("var a = []; for (var i = 0; i < {depth}; i++) a = [a]; structuredClone(a)");
+        context.eval(Source::from_bytes(&code))
+    };
+    assert!(clone_nested(500).is_ok());
+    assert!(clone_nested(200_000).unwrap_err().as_engine().is_some());
+}

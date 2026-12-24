@@ -1,4 +1,5 @@
 //! Module containing the types related to the [`JsValueStore`].
+use boa_engine::ast::stack;
 use boa_engine::bigint::RawBigInt;
 use boa_engine::builtins::array_buffer::{AlignedVec, SharedArrayBuffer};
 use boa_engine::builtins::error::ErrorKind;
@@ -148,6 +149,21 @@ enum ValueStoreInner {
 /// [sca]: https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm
 #[derive(Debug, Clone)]
 pub struct JsValueStore(Arc<ValueStoreInner>);
+
+impl Drop for JsValueStore {
+    fn drop(&mut self) {
+        // deeply nested values would overflow the stack
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            stack::grow(|| match inner {
+                ValueStoreInner::Object(fields) => fields.clear(),
+                ValueStoreInner::Map(entries) => entries.clear(),
+                ValueStoreInner::Set(values) => values.clear(),
+                ValueStoreInner::Array(items) => items.clear(),
+                _ => {}
+            });
+        }
+    }
+}
 
 impl TryIntoJs for JsValueStore {
     fn try_into_js(&self, context: &mut Context) -> JsResult<JsValue> {

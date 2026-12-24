@@ -1,4 +1,4 @@
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, TestAction, error::RuntimeLimitError, run_test_actions};
 use indoc::indoc;
 
 #[test]
@@ -208,4 +208,41 @@ fn proxy_ownkeys_non_extensible_invariant() {
         JsNativeErrorKind::Type,
         "Proxy trap failed to return all configurable property keys",
     )]);
+}
+
+#[test]
+fn recursion_through_prototypes_and_proxies_is_limited() {
+    // the prototype of the target is its own proxy
+    const CYCLE: &str = "var t = {}, p = new Proxy(t, {}); Object.setPrototypeOf(t, p);";
+    run_test_actions(["t.x", "'x' in t", "t.x = 1", "with (t) x"].map(|code| {
+        TestAction::assert_runtime_limit_error(
+            format!("{CYCLE} {code}"),
+            RuntimeLimitError::Recursion,
+        )
+    }));
+
+    // the getter of the trap is the proxy, so only built-in functions run
+    run_test_actions([TestAction::assert_runtime_limit_error(
+        indoc! {r"
+            var h = {}, p = new Proxy(function () {}, h);
+            Object.defineProperty(h, 'apply', { get: p });
+            p();
+        "},
+        RuntimeLimitError::Recursion,
+    )]);
+}
+
+#[test]
+fn deeply_nested_proxies_and_bound_functions() {
+    run_test_actions([
+        TestAction::run(
+            "var a = [], f = function () {};
+            for (var i = 0; i < 20000; i++) {
+                a = new Proxy(a, {});
+                f = Object.defineProperty(f.bind(), 'name', { value: '' });
+            }",
+        ),
+        TestAction::assert("Array.isArray(a)"),
+        TestAction::assert("Reflect.construct(Date, [], f) instanceof Date"),
+    ]);
 }

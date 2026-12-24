@@ -1,8 +1,13 @@
 use std::collections::HashSet;
 use std::fmt::{self, Display, Write};
 
+use boa_ast::stack;
+
 use crate::property::CompletePropertyDescriptor;
 use crate::{JsObject, JsString, JsValue, js_string, property::PropertyKey};
+
+/// Formatting panics if the width is bigger than this.
+const MAX_INDENT: usize = u16::MAX as usize;
 
 fn print_obj_value_internals(
     f: &mut fmt::Formatter<'_>,
@@ -10,6 +15,9 @@ fn print_obj_value_internals(
     indent: usize,
     encounters: &mut HashSet<usize>,
 ) -> fmt::Result {
+    if indent > MAX_INDENT {
+        return f.write_str("[...]\n");
+    }
     let object = obj.borrow();
     write!(f, "{:>indent$}__proto__: ", "")?;
     if let Some(object) = object.prototype() {
@@ -44,6 +52,10 @@ fn print_obj_value_props(
 
     let mut first = true;
     for key in keys {
+        if indent > MAX_INDENT {
+            f.write_str("[...]")?;
+            break;
+        }
         if first {
             first = false;
         } else {
@@ -112,22 +124,24 @@ pub(super) fn log_object_to_internal(
             return super::typed_array::log_typed_array(f, &v, true, print_internals);
         }
 
-        let constructor_name = get_constructor_name_of(&v);
-        if let Some(name) = constructor_name {
-            write!(f, "{} ", name.to_std_string_lossy())?;
-        }
-        f.write_str("{\n")?;
+        let logged = stack::descend(|| {
+            let constructor_name = get_constructor_name_of(&v);
+            if let Some(name) = constructor_name {
+                write!(f, "{} ", name.to_std_string_lossy())?;
+            }
+            f.write_str("{\n")?;
 
-        if print_internals {
-            print_obj_value_internals(f, &v, indent, encounters)?;
-        }
-        print_obj_value_props(f, &v, indent, encounters, print_internals)?;
-        write!(f, "{:>indent$}}}", "", indent = indent.saturating_sub(4))?;
+            if print_internals {
+                print_obj_value_internals(f, &v, indent, encounters)?;
+            }
+            print_obj_value_props(f, &v, indent, encounters, print_internals)?;
+            write!(f, "{:>indent$}}}", "", indent = indent.saturating_sub(4))
+        });
 
         // If the current object is referenced in a different branch,
         // it will not cause an infinite printing loop, so it is safe to be printed again
         encounters.remove(&addr);
-        Ok(())
+        logged.unwrap_or_else(|_| f.write_str("[...]"))
     } else {
         // Every other type of data is printed with the display method
         super::value::log_value_to(f, data, print_internals, false)

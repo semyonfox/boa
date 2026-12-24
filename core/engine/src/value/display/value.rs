@@ -1,12 +1,15 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::{self, Display};
+
+use boa_ast::stack;
 
 use crate::builtins::Map;
 use crate::builtins::weak_map::WeakMap;
 use crate::builtins::weak_set::WeakSet;
 use crate::property::CompletePropertyDescriptor;
 use crate::{
-    JsError, JsString, JsValue, JsVariant,
+    JsError, JsObject, JsString, JsValue, JsVariant,
     builtins::{
         Array, Promise,
         error::Error,
@@ -57,57 +60,19 @@ pub(crate) fn log_value_to(
             } else if v.downcast_ref::<WeakSet>().is_some() {
                 f.write_str("WeakSet { <items unknown> }")
             } else if v.is::<Error>() {
-                let name: std::borrow::Cow<'static, str> = v
-                    .get_property(&js_string!("name").into())
-                    .as_ref()
-                    .and_then(CompletePropertyDescriptor::value)
-                    .map_or_else(
-                        || "<error>".into(),
-                        |v| {
-                            v.as_string()
-                                .as_ref()
-                                .map_or_else(
-                                    || v.display().to_string(),
-                                    JsString::to_std_string_escaped,
-                                )
-                                .into()
-                        },
-                    );
-                let message = v
-                    .get_property(&js_string!("message").into())
-                    .as_ref()
-                    .and_then(CompletePropertyDescriptor::value)
-                    .map_or_default(|v| {
-                        v.as_string().as_ref().map_or_else(
-                            || v.display().to_string(),
-                            JsString::to_std_string_escaped,
-                        )
-                    });
-                if name.is_empty() {
-                    f.write_str(&message)?;
-                } else if message.is_empty() {
-                    f.write_str(name.as_ref())?;
-                } else {
-                    write!(f, "{name}: {message}")?;
-                }
-                let data = v
-                    .downcast_ref::<Error>()
-                    .expect("already checked object type");
-
-                if let Some(entry) = data.stack.0.position() {
-                    write!(f, "{}", entry.display(false))?;
-                }
-                Ok(())
+                log_nested(f, &v, |f| log_error_to(f, &v))
             } else if let Some(promise) = v.downcast_ref::<Promise>() {
-                f.write_str("Promise { ")?;
-                match promise.state() {
-                    PromiseState::Pending => f.write_str("<pending>")?,
-                    PromiseState::Fulfilled(val) => Display::fmt(&val.display(), f)?,
-                    PromiseState::Rejected(reason) => {
-                        write!(f, "<rejected> {}", JsError::from_opaque(reason.clone()))?;
+                log_nested(f, &v, |f| {
+                    f.write_str("Promise { ")?;
+                    match promise.state() {
+                        PromiseState::Pending => f.write_str("<pending>")?,
+                        PromiseState::Fulfilled(val) => Display::fmt(&val.display(), f)?,
+                        PromiseState::Rejected(reason) => {
+                            write!(f, "<rejected> {}", JsError::from_opaque(reason.clone()))?;
+                        }
                     }
-                }
-                f.write_str(" }")
+                    f.write_str(" }")
+                })
             } else if v.is::<TypedArray>() {
                 super::typed_array::log_typed_array(f, &v, print_children, print_internals)
             } else if let Some(date) = v.downcast_ref::<crate::builtins::date::Date>() {
@@ -154,6 +119,74 @@ pub(crate) fn log_value_to(
         JsVariant::Integer32(v) => write!(f, "{v}"),
         JsVariant::BigInt(num) => write!(f, "{num}n"),
     }
+}
+
+fn log_error_to(f: &mut fmt::Formatter<'_>, v: &JsObject) -> fmt::Result {
+    let name: std::borrow::Cow<'static, str> = v
+        .get_property(&js_string!("name").into())
+        .as_ref()
+        .and_then(CompletePropertyDescriptor::value)
+        .map_or_else(
+            || "<error>".into(),
+            |v| {
+                v.as_string()
+                    .as_ref()
+                    .map_or_else(|| v.display().to_string(), JsString::to_std_string_escaped)
+                    .into()
+            },
+        );
+    let message = v
+        .get_property(&js_string!("message").into())
+        .as_ref()
+        .and_then(CompletePropertyDescriptor::value)
+        .map_or_default(|v| {
+            v.as_string()
+                .as_ref()
+                .map_or_else(|| v.display().to_string(), JsString::to_std_string_escaped)
+        });
+    if name.is_empty() {
+        f.write_str(&message)?;
+    } else if message.is_empty() {
+        f.write_str(name.as_ref())?;
+    } else {
+        write!(f, "{name}: {message}")?;
+    }
+    let data = v
+        .downcast_ref::<Error>()
+        .expect("already checked object type");
+
+    if let Some(entry) = data.stack.0.position() {
+        write!(f, "{}", entry.display(false))?;
+    }
+    Ok(())
+}
+
+thread_local! {
+    static SHOWN: RefCell<HashSet<usize>> = RefCell::default();
+}
+
+/// Marks an object as being displayed until it is dropped.
+struct Shown(usize);
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        SHOWN.with_borrow_mut(|shown| shown.remove(&self.0));
+    }
+}
+
+/// Logs an error or a promise. What they contain is displayed from the start again, which
+/// wouldn't end if they contain themselves.
+fn log_nested(
+    f: &mut fmt::Formatter<'_>,
+    object: &JsObject,
+    log: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result,
+) -> fmt::Result {
+    let addr = std::ptr::from_ref(object.as_ref()).addr();
+    if !SHOWN.with_borrow_mut(|shown| shown.insert(addr)) {
+        return f.write_str("[Cycle]");
+    }
+    let _shown = Shown(addr);
+    stack::descend(|| log(f)).unwrap_or_else(|_| f.write_str("[...]"))
 }
 
 /// Escapes characters in a regex source string so the result is valid inside `/.../` syntax.
@@ -223,7 +256,10 @@ pub(super) fn log_value_compact(
                 match promise.state() {
                     PromiseState::Pending => f.write_str("<pending>")?,
                     PromiseState::Fulfilled(val) => {
-                        log_value_compact(f, val, depth + 1, print_internals, encounters)?;
+                        stack::descend(|| {
+                            log_value_compact(f, val, depth + 1, print_internals, encounters)
+                        })
+                        .unwrap_or_else(|_| f.write_str("[...]"))?;
                     }
                     PromiseState::Rejected(reason) => {
                         write!(f, "<rejected> {}", JsError::from_opaque(reason.clone()))?;

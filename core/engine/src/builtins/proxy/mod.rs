@@ -35,6 +35,7 @@ use crate::{
     string::StaticJsStrings,
     value::Type,
 };
+use boa_ast::stack;
 use boa_gc::{Finalize, GcRefCell, Trace};
 use rustc_hash::FxHashSet;
 /// Javascript `Proxy` object.
@@ -46,19 +47,44 @@ pub struct Proxy {
 
 impl JsData for Proxy {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
+        // the target and the handler can be proxies too, so every trap can recurse
         static BASIC: InternalObjectMethods = InternalObjectMethods {
-            __get_prototype_of__: proxy_exotic_get_prototype_of,
-            __set_prototype_of__: proxy_exotic_set_prototype_of,
-            __is_extensible__: proxy_exotic_is_extensible,
-            __prevent_extensions__: proxy_exotic_prevent_extensions,
-            __get_own_property__: proxy_exotic_get_own_property,
-            __define_own_property__: proxy_exotic_define_own_property,
-            __has_property__: proxy_exotic_has_property,
-            __try_get__: proxy_exotic_try_get,
-            __get__: proxy_exotic_get,
-            __set__: proxy_exotic_set,
-            __delete__: proxy_exotic_delete,
-            __own_property_keys__: proxy_exotic_own_property_keys,
+            __get_prototype_of__: |obj, context| {
+                stack::descend(|| proxy_exotic_get_prototype_of(obj, context))?
+            },
+            __set_prototype_of__: |obj, val, context| {
+                stack::descend(|| proxy_exotic_set_prototype_of(obj, val, context))?
+            },
+            __is_extensible__: |obj, context| {
+                stack::descend(|| proxy_exotic_is_extensible(obj, context))?
+            },
+            __prevent_extensions__: |obj, context| {
+                stack::descend(|| proxy_exotic_prevent_extensions(obj, context))?
+            },
+            __get_own_property__: |obj, key, context| {
+                stack::descend(|| proxy_exotic_get_own_property(obj, key, context))?
+            },
+            __define_own_property__: |obj, key, desc, context| {
+                stack::descend(|| proxy_exotic_define_own_property(obj, key, desc, context))?
+            },
+            __has_property__: |obj, key, context| {
+                stack::descend(|| proxy_exotic_has_property(obj, key, context))?
+            },
+            __try_get__: |obj, key, receiver, context| {
+                stack::descend(|| proxy_exotic_try_get(obj, key, receiver, context))?
+            },
+            __get__: |obj, key, receiver, context| {
+                stack::descend(|| proxy_exotic_get(obj, key, receiver, context))?
+            },
+            __set__: |obj, key, value, receiver, context| {
+                stack::descend(|| proxy_exotic_set(obj, key, value, receiver, context))?
+            },
+            __delete__: |obj, key, context| {
+                stack::descend(|| proxy_exotic_delete(obj, key, context))?
+            },
+            __own_property_keys__: |obj, context| {
+                stack::descend(|| proxy_exotic_own_property_keys(obj, context))?
+            },
             ..ORDINARY_INTERNAL_METHODS
         };
 
@@ -257,6 +283,9 @@ impl Proxy {
     }
 }
 
+// the part of a trap after finding the function for it is separate, so that nested proxies
+// without traps use less of the stack
+
 /// `10.5.1 [[GetPrototypeOf]] ( )`
 ///
 /// More information:
@@ -283,6 +312,16 @@ pub(crate) fn proxy_exotic_get_prototype_of(
         return target.__get_prototype_of__(context);
     };
 
+    get_prototype_of_with_trap(&target, handler, &trap, context)
+}
+
+#[inline(never)]
+fn get_prototype_of_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    context: &mut Context,
+) -> JsResult<JsPrototype> {
     // 7. Let handlerProto be ? Call(trap, handler, « target »).
     let handler_proto = trap.call(&handler.into(), &[target.clone().into()], context)?;
 
@@ -344,6 +383,17 @@ pub(crate) fn proxy_exotic_set_prototype_of(
         return target.__set_prototype_of__(val, context);
     };
 
+    set_prototype_of_with_trap(&target, handler, &trap, &val, context)
+}
+
+#[inline(never)]
+fn set_prototype_of_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    val: &JsPrototype,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, V »)).
     // 8. If booleanTrapResult is false, return false.
     if !trap
@@ -370,7 +420,7 @@ pub(crate) fn proxy_exotic_set_prototype_of(
     let target_proto = target.__get_prototype_of__(context)?;
 
     // 12. If SameValue(V, targetProto) is false, throw a TypeError exception.
-    if val != target_proto {
+    if *val != target_proto {
         return Err(JsNativeError::typ()
             .with_message("Proxy trap failed to set prototype")
             .into());
@@ -403,6 +453,16 @@ pub(crate) fn proxy_exotic_is_extensible(obj: &JsObject, context: &mut Context) 
         return target.is_extensible(context);
     };
 
+    is_extensible_with_trap(&target, handler, &trap, context)
+}
+
+#[inline(never)]
+fn is_extensible_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target »)).
     let boolean_trap_result = trap
         .call(&handler.into(), &[target.clone().into()], context)?
@@ -448,6 +508,16 @@ pub(crate) fn proxy_exotic_prevent_extensions(
         return target.__prevent_extensions__(context);
     };
 
+    prevent_extensions_with_trap(&target, handler, &trap, context)
+}
+
+#[inline(never)]
+fn prevent_extensions_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target »)).
     let boolean_trap_result = trap
         .call(&handler.into(), &[target.clone().into()], context)?
@@ -495,6 +565,18 @@ pub(crate) fn proxy_exotic_get_own_property(
         return target.__get_own_property__(key, context);
     };
 
+    get_own_property_with_trap(&target, handler, &trap, obj, key, context)
+}
+
+#[inline(never)]
+fn get_own_property_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<CompletePropertyDescriptor>> {
     // 7. Let trapResultObj be ? Call(trap, handler, « target, P »).
     let trap_result_obj = trap.call(
         &handler.into(),
@@ -624,6 +706,19 @@ pub(crate) fn proxy_exotic_define_own_property(
         return target.__define_own_property__(key, desc, context);
     };
 
+    define_own_property_with_trap(&target, handler, &trap, obj, key, &desc, context)
+}
+
+#[inline(never)]
+fn define_own_property_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    obj: &JsObject,
+    key: &PropertyKey,
+    desc: &PropertyDescriptor,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 7. Let descObj be FromPropertyDescriptor(Desc).
     let desc_obj = OrdinaryObject::from_property_descriptor(Some(desc.clone()), context)?;
 
@@ -739,6 +834,17 @@ pub(crate) fn proxy_exotic_has_property(
         return target.has_property(key.clone(), context);
     };
 
+    has_property_with_trap(&target, handler, &trap, key, context)
+}
+
+#[inline(never)]
+fn has_property_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P »)).
     let boolean_trap_result = trap
         .call(
@@ -831,6 +937,18 @@ pub(crate) fn proxy_exotic_get(
         return target.__get__(key, receiver, context);
     };
 
+    get_with_trap(&target, handler, &trap, key, receiver, context)
+}
+
+#[inline(never)]
+fn get_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    key: &PropertyKey,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<JsValue> {
     // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
     let trap_result = trap.call(
         &handler.into(),
@@ -908,6 +1026,19 @@ pub(crate) fn proxy_exotic_set(
         return target.__set__(key, value, receiver, context);
     };
 
+    set_with_trap(&target, handler, &trap, &key, &value, receiver, context)
+}
+
+#[inline(never)]
+fn set_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    key: &PropertyKey,
+    value: &JsValue,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)).
     // 8. If booleanTrapResult is false, return false.
     if !trap
@@ -927,7 +1058,7 @@ pub(crate) fn proxy_exotic_set(
     }
 
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
-    let target_desc = target.__get_own_property__(&key, context)?;
+    let target_desc = target.__get_own_property__(key, context)?;
 
     // 10. If targetDesc is not undefined and targetDesc.[[Configurable]] is false, then
     if let Some(target_desc) = target_desc
@@ -941,7 +1072,7 @@ pub(crate) fn proxy_exotic_set(
                 ..
             } => {
                 // i. If SameValue(V, targetDesc.[[Value]]) is false, throw a TypeError exception.
-                if !JsValue::same_value(&value, &target_value) {
+                if !JsValue::same_value(value, &target_value) {
                     return Err(JsNativeError::typ()
                         .with_message("Proxy trap set unexpected data descriptor")
                         .into());
@@ -991,6 +1122,17 @@ pub(crate) fn proxy_exotic_delete(
         return target.__delete__(key, context);
     };
 
+    delete_with_trap(&target, handler, &trap, key, context)
+}
+
+#[inline(never)]
+fn delete_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P »)).
     // 8. If booleanTrapResult is false, return false.
     if !trap
@@ -1056,6 +1198,16 @@ pub(crate) fn proxy_exotic_own_property_keys(
         return target.__own_property_keys__(context);
     };
 
+    own_property_keys_with_trap(&target, handler, &trap, context)
+}
+
+#[inline(never)]
+fn own_property_keys_with_trap(
+    target: &JsObject,
+    handler: JsObject,
+    trap: &JsObject,
+    context: &mut Context,
+) -> JsResult<Vec<PropertyKey>> {
     // 7. Let trapResultArray be ? Call(trap, handler, « target »).
     let trap_result_array = trap.call(&handler.into(), &[target.clone().into()], context)?;
 

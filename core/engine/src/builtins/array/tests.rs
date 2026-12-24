@@ -1,6 +1,7 @@
 use super::Array;
 use crate::{
-    Context, JsNativeErrorKind, JsValue, TestAction, builtins::Number, js_string, run_test_actions,
+    Context, JsNativeErrorKind, JsValue, TestAction, builtins::Number, error::RuntimeLimitError,
+    js_string, run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -984,4 +985,12 @@ fn array_prototype_find_edge_cases() {
             arr.find(x => x === undefined) === undefined
         "#}),
     ]);
+}
+
+#[test]
+fn flat_cyclic_array() {
+    run_test_actions([TestAction::assert_runtime_limit_error(
+        "var a = []; a[0] = a; a.flat(Infinity)",
+        RuntimeLimitError::Recursion,
+    )]);
 }

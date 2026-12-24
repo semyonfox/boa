@@ -1,5 +1,6 @@
 //! All methods for deserializing a [`JsValueStore`] into a [`JsValue`].
 use crate::store::{JsValueStore, StringStore, ValueStoreInner, unsupported_type};
+use boa_engine::ast::stack;
 use boa_engine::builtins::array_buffer::{AlignedVec, SharedArrayBuffer};
 use boa_engine::builtins::typed_array::TypedArrayKind;
 use boa_engine::object::builtins::{
@@ -202,10 +203,18 @@ pub(super) fn try_value_into_js(
         ValueStoreInner::Float(f) => Ok(JsValue::from(*f)),
         ValueStoreInner::String(s) => Ok(JsValue::from(s.to_js_string())),
         ValueStoreInner::BigInt(b) => Ok(JsValue::from(JsBigInt::new(b.clone()))),
-        ValueStoreInner::Object(fields) => try_fields_into_js_object(store, fields, seen, context),
-        ValueStoreInner::Map(key_values) => try_into_js_map(store, key_values, seen, context),
-        ValueStoreInner::Set(values) => try_into_js_set(store, values, seen, context),
-        ValueStoreInner::Array(items) => try_items_into_js_array(store, items, seen, context),
+        ValueStoreInner::Object(fields) => {
+            stack::descend(|| try_fields_into_js_object(store, fields, seen, context))?
+        }
+        ValueStoreInner::Map(key_values) => {
+            stack::descend(|| try_into_js_map(store, key_values, seen, context))?
+        }
+        ValueStoreInner::Set(values) => {
+            stack::descend(|| try_into_js_set(store, values, seen, context))?
+        }
+        ValueStoreInner::Array(items) => {
+            stack::descend(|| try_items_into_js_array(store, items, seen, context))?
+        }
         ValueStoreInner::Date(msec) => try_into_js_date(store, *msec, seen, context),
         ValueStoreInner::Error { .. } => Err(js_error!("Not yet implemented.")),
         ValueStoreInner::RegExp { source, flags } => {

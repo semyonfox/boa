@@ -9,6 +9,7 @@
 //! [spec]: https://tc39.es/ecma262/#sec-array-objects
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array
 
+use boa_ast::stack;
 use boa_gc::{Finalize, Trace};
 use thin_vec::ThinVec;
 
@@ -1928,16 +1929,18 @@ impl Array {
                     let element_len = element.length_of_array_like(context)?;
 
                     // 4. Set targetIndex to ? FlattenIntoArray(target, element, elementLen, targetIndex, newDepth)
-                    target_index = Self::flatten_into_array(
-                        target,
-                        &element,
-                        element_len,
-                        target_index,
-                        new_depth,
-                        None,
-                        &JsValue::undefined(),
-                        context,
-                    )?;
+                    target_index = stack::descend(|| {
+                        Self::flatten_into_array(
+                            target,
+                            &element,
+                            element_len,
+                            target_index,
+                            new_depth,
+                            None,
+                            &JsValue::undefined(),
+                            context,
+                        )
+                    })??;
 
                 // vi. Else
                 } else {

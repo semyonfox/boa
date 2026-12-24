@@ -31,13 +31,14 @@ use crate::{
     error::JsNativeError,
     js_string,
     object::{IntegrityLevel, JsObject, internal_methods::InternalMethodPropertyContext},
-    property::{Attribute, PropertyNameKind},
+    property::{Attribute, PropertyKey, PropertyNameKind},
     realm::Realm,
     string::{CodePoint, StaticJsStrings},
     symbol::JsSymbol,
     value::IntegerOrInfinity,
     vm::{CallFrame, CallFrameFlags, source_info::SourcePath},
 };
+use boa_ast::stack;
 use boa_parser::{Parser, Source};
 
 use super::{BuiltInBuilder, IntrinsicObject};
@@ -379,90 +380,43 @@ impl Json {
 
         // 2. If Type(val) is Object, then
         if let Some(obj) = val.as_object() {
-            // a. Let isArray be ? IsArray(val).
-            // b. If isArray is true, then
-            if obj.is_array_abstract()? {
-                // i. Let I be 0.
-                // ii. Let len be ? LengthOfArrayLike(val).
-                // iii. Repeat, while I < len,
-                let len = obj.length_of_array_like(context)? as i64;
-                let children = match source_node {
-                    Some(JsonNode::Array(children)) => Some(children),
-                    _ => None,
-                };
-                for i in 0..len {
-                    let child_node = children.and_then(|c| c.get(i as usize));
-                    // 1. Let prop be ! ToString(𝔽(I)).
-                    // 2. Let newElement be ? InternalizeJSONProperty(val, prop, reviver).
-                    let new_element = Self::internalize_json_property(
-                        &obj,
-                        i.into(),
-                        reviver,
-                        child_node,
-                        context,
-                    )?;
-
-                    // 3. If newElement is undefined, then
-                    if new_element.is_undefined() {
-                        // a. Perform ? val.[[Delete]](prop).
-                        obj.__delete__(
-                            &i.into(),
-                            &mut InternalMethodPropertyContext::new(context),
-                        )?;
-                    }
-                    // 4. Else,
-                    else {
-                        // a. Perform ? CreateDataProperty(val, prop, newElement).
-                        obj.create_data_property(i, new_element, context)?;
-                    }
-                }
-            }
-            // c. Else,
-            else {
-                // i. Let keys be ? EnumerableOwnPropertyNames(val, key).
-                let keys = obj.enumerable_own_property_names(PropertyNameKind::Key, context)?;
-                let entries = match source_node {
-                    Some(JsonNode::Object(entries)) => Some(entries),
-                    _ => None,
-                };
-
-                // ii. For each String P of keys, do
-                for p in keys {
-                    // This is safe, because EnumerableOwnPropertyNames with 'key' type only returns strings.
-                    let p = p
-                        .as_string()
-                        .js_expect("EnumerableOwnPropertyNames only returns strings")?;
-
-                    let p_std = p.to_std_string_escaped();
-                    let child_node =
-                        entries.and_then(|e| e.iter().rfind(|(k, _)| k == &p_std).map(|(_, v)| v));
-
-                    // 1. Let newElement be ? InternalizeJSONProperty(val, P, reviver).
-                    let new_element = Self::internalize_json_property(
-                        &obj,
-                        p.clone(),
-                        reviver,
-                        child_node,
-                        context,
-                    )?;
-
-                    // 2. If newElement is undefined, then
-                    if new_element.is_undefined() {
-                        // a. Perform ? val.[[Delete]](P).
-                        obj.__delete__(
-                            &p.into(),
-                            &mut InternalMethodPropertyContext::new(context),
-                        )?;
-                    }
-                    // 3. Else,
-                    else {
-                        // a. Perform ? CreateDataProperty(val, P, newElement).
-                        obj.create_data_property(p, new_element, context)?;
-                    }
-                }
-            }
+            stack::descend(|| {
+                Self::internalize_json_children(&obj, reviver, source_node, context)
+            })??;
         }
 
+        Self::call_reviver(holder, name, val, reviver, source_node, context)
+    }
+
+    /// The last steps for every child in `InternalizeJSONProperty`, separate to keep the stack frame
+    /// of the recursion small.
+    #[inline(never)]
+    fn replace_json_property(
+        obj: &JsObject,
+        key: PropertyKey,
+        new_element: JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        // If newElement is undefined, then
+        if new_element.is_undefined() {
+            // a. Perform ? val.[[Delete]](P).
+            obj.__delete__(&key, &mut InternalMethodPropertyContext::new(context))
+        } else {
+            // a. Perform ? CreateDataProperty(val, P, newElement).
+            obj.create_data_property(key, new_element, context)
+        }
+    }
+
+    /// Step 3 of `InternalizeJSONProperty`, separate to keep the stack frame of the recursion small.
+    #[inline(never)]
+    fn call_reviver(
+        holder: &JsObject,
+        name: JsString,
+        val: JsValue,
+        reviver: &JsObject,
+        source_node: Option<&JsonNode>,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // Build the context object for the reviver call.
         // For primitive JSON values: context = { source: "<original text>" }
         // For objects/arrays or modified values: context = {} (no source property)
@@ -512,6 +466,68 @@ impl Json {
             &[name.into(), val, ctx_obj.into()],
             context,
         )
+    }
+
+    /// Steps 2.a to 2.c of `InternalizeJSONProperty`, inlined so that every level is only one stack frame.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn internalize_json_children(
+        obj: &JsObject,
+        reviver: &JsObject,
+        source_node: Option<&JsonNode>,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        // a. Let isArray be ? IsArray(val).
+        // b. If isArray is true, then
+        if obj.is_array_abstract()? {
+            // i. Let I be 0.
+            // ii. Let len be ? LengthOfArrayLike(val).
+            // iii. Repeat, while I < len,
+            let len = obj.length_of_array_like(context)? as i64;
+            let children = match source_node {
+                Some(JsonNode::Array(children)) => Some(children),
+                _ => None,
+            };
+            for i in 0..len {
+                let child_node = children.and_then(|c| c.get(i as usize));
+                // 1. Let prop be ! ToString(𝔽(I)).
+                // 2. Let newElement be ? InternalizeJSONProperty(val, prop, reviver).
+                let new_element =
+                    Self::internalize_json_property(obj, i.into(), reviver, child_node, context)?;
+
+                // 3-4. Replace or delete the element.
+                Self::replace_json_property(obj, i.into(), new_element, context)?;
+            }
+        }
+        // c. Else,
+        else {
+            // i. Let keys be ? EnumerableOwnPropertyNames(val, key).
+            let keys = obj.enumerable_own_property_names(PropertyNameKind::Key, context)?;
+            let entries = match source_node {
+                Some(JsonNode::Object(entries)) => Some(entries),
+                _ => None,
+            };
+
+            // ii. For each String P of keys, do
+            for p in keys {
+                // This is safe, because EnumerableOwnPropertyNames with 'key' type only returns strings.
+                let p = p
+                    .as_string()
+                    .js_expect("EnumerableOwnPropertyNames only returns strings")?;
+
+                let p_std = p.to_std_string_escaped();
+                let child_node =
+                    entries.and_then(|e| e.iter().rfind(|(k, _)| k == &p_std).map(|(_, v)| v));
+
+                // 1. Let newElement be ? InternalizeJSONProperty(val, P, reviver).
+                let new_element =
+                    Self::internalize_json_property(obj, p.clone(), reviver, child_node, context)?;
+
+                // 2-3. Replace or delete the property.
+                Self::replace_json_property(obj, p.into(), new_element, context)?;
+            }
+        }
+        Ok(())
     }
 
     /// `JSON.rawJSON ( text )`
@@ -874,11 +890,15 @@ impl Json {
             // a. Let isArray be ? IsArray(value).
             // b. If isArray is true, return ? SerializeJSONArray(state, value).
             // c. Return ? SerializeJSONObject(state, value).
-            return if obj.is_array_abstract()? {
-                Ok(Some(Self::serialize_json_array(state, &obj, context)?))
-            } else {
-                Ok(Some(Self::serialize_json_object(state, &obj, context)?))
-            };
+            let is_array = obj.is_array_abstract()?;
+            return stack::descend(|| {
+                if is_array {
+                    Self::serialize_json_array(state, &obj, context)
+                } else {
+                    Self::serialize_json_object(state, &obj, context)
+                }
+            })?
+            .map(Some);
         }
 
         // 12. Return undefined.

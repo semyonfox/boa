@@ -1,4 +1,4 @@
-use super::internal_methods::InternalMethodPropertyContext;
+use super::internal_methods::{CallValue, InternalMethodPropertyContext};
 use crate::js_error;
 use crate::property::CompletePropertyDescriptor;
 use crate::value::JsVariant;
@@ -9,7 +9,7 @@ use crate::{
         function::{BoundFunction, ClassFieldDefinition, OrdinaryFunction, set_function_name},
     },
     context::intrinsics::{StandardConstructor, StandardConstructors},
-    error::JsNativeError,
+    error::{JsNativeError, RuntimeLimitError},
     native_function::NativeFunctionObject,
     object::{CONSTRUCTOR, JsObject, PROTOTYPE, PrivateElement, PrivateName},
     property::{PropertyDescriptor, PropertyDescriptorBuilder, PropertyKey, PropertyNameKind},
@@ -17,6 +17,7 @@ use crate::{
     string::StaticJsStrings,
     value::Type,
 };
+use boa_ast::stack::{self, TooDeep};
 
 /// Object integrity level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,41 @@ impl IntegrityLevel {
     pub const fn is_frozen(&self) -> bool {
         matches!(self, Self::Frozen)
     }
+}
+
+/// Runs a prepared call to the end and returns its result.
+///
+/// `stack_len` is the length of the stack before the values of the call.
+fn run_call(call: CallValue, stack_len: usize, context: &mut Context) -> JsResult<JsValue> {
+    // built-in functions can call each other forever without the frames that the recursion limit counts
+    stack::descend(|| run_call_impl(call, stack_len, context)).unwrap_or_else(|TooDeep| {
+        context.vm.stack.truncate(stack_len);
+        Err(RuntimeLimitError::Recursion.into())
+    })
+}
+
+fn run_call_impl(call: CallValue, stack_len: usize, context: &mut Context) -> JsResult<JsValue> {
+    let frame_index = context.vm.frames.len();
+    let resolved = call
+        .resolve(context)
+        .inspect_err(|_| context.vm.stack.truncate(stack_len))?;
+    if resolved {
+        return Ok(context.vm.stack.pop());
+    }
+
+    if frame_index + 1 == context.vm.frames.len() {
+        context.vm.frame_mut().set_exit_early(true);
+    } else {
+        context.vm.frames[frame_index + 1].set_exit_early(true);
+    }
+
+    context.vm.host_call_depth += 1;
+    let result = context.run().consume();
+    context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
+
+    context.vm.pop_frame().js_expect("frame must exist")?;
+
+    result
 }
 
 impl JsObject {
@@ -438,30 +474,15 @@ impl JsObject {
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
         //                  that throws on call.
 
+        let stack_len = context.vm.stack.len();
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
         context.vm.stack.calling_convention_push_arguments(args);
 
         // 3. Return ? F.[[Call]](V, argumentsList).
-        let frame_index = context.vm.frames.len();
-        if self.__call__(argument_count).resolve(context)? {
-            return Ok(context.vm.stack.pop());
-        }
-
-        if frame_index + 1 == context.vm.frames.len() {
-            context.vm.frame_mut().set_exit_early(true);
-        } else {
-            context.vm.frames[frame_index + 1].set_exit_early(true);
-        }
-
-        context.vm.host_call_depth += 1;
-        let result = context.run().consume();
-        context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
-
-        context.vm.pop_frame().js_expect("frame must exist")?;
-
-        result
+        let call = self.__call__(argument_count);
+        run_call(call, stack_len, context)
     }
 
     /// `Construct ( F [ , argumentsList [ , newTarget ] ] )`
@@ -487,6 +508,7 @@ impl JsObject {
         // 1. If newTarget is not present, set newTarget to F.
         let new_target = new_target.unwrap_or(self);
 
+        let stack_len = context.vm.stack.len();
         context.vm.stack.push(JsValue::undefined());
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -495,31 +517,10 @@ impl JsObject {
 
         // 2. If argumentsList is not present, set argumentsList to a new empty List.
         // 3. Return ? F.[[Construct]](argumentsList, newTarget).
-        let frame_index = context.vm.frames.len();
-
-        if self.__construct__(argument_count).resolve(context)? {
-            let result = context.vm.stack.pop();
-            return Ok(result
-                .as_object()
-                .js_expect("construct value should be an object")?
-                .clone());
-        }
-
-        if frame_index + 1 == context.vm.frames.len() {
-            context.vm.frame_mut().set_exit_early(true);
-        } else {
-            context.vm.frames[frame_index + 1].set_exit_early(true);
-        }
-
-        context.vm.host_call_depth += 1;
-        let result = context.run().consume();
-        context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
-
-        context.vm.pop_frame().js_expect("frame must exist")?;
-
-        Ok(result?
+        let call = self.__construct__(argument_count);
+        Ok(run_call(call, stack_len, context)?
             .as_object()
-            .js_expect("should be an object")?
+            .js_expect("construct value should be an object")?
             .clone())
     }
 
@@ -838,48 +839,47 @@ impl JsObject {
         // Note: The spec specifies this function for JsValue.
         // It is implemented for JsObject for convenience.
 
-        // 2. If argument is an Array exotic object, return true.
-        if self.is_array() {
-            return Ok(true);
-        }
+        let mut target;
+        let mut object = self;
+        loop {
+            // 2. If argument is an Array exotic object, return true.
+            if object.is_array() {
+                return Ok(true);
+            }
 
-        // 3. If argument is a Proxy exotic object, then
-        if let Some(proxy) = self.downcast_ref::<Proxy>() {
+            // 3. If argument is a Proxy exotic object, then
             // a. If argument.[[ProxyHandler]] is null, throw a TypeError exception.
             // b. Let target be argument.[[ProxyTarget]].
-            let (target, _) = proxy.try_data()?;
+            let Some(data) = object.downcast_ref::<Proxy>().map(|p| p.try_data()) else {
+                // 4. Return false.
+                return Ok(false);
+            };
 
             // c. Return ? IsArray(target).
-            return target.is_array_abstract();
+            (target, _) = data?;
+            object = &target;
         }
-
-        // 4. Return false.
-        Ok(false)
     }
 
     /// Abstract operation [`GetFunctionRealm`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-getfunctionrealm
     pub(crate) fn get_function_realm(&self, context: &mut Context) -> JsResult<Realm> {
-        if let Some(fun) = self.downcast_ref::<OrdinaryFunction>() {
-            return Ok(fun.realm().clone());
+        let mut object = self.clone();
+        loop {
+            let target = if let Some(fun) = object.downcast_ref::<OrdinaryFunction>() {
+                return Ok(fun.realm().clone());
+            } else if let Some(f) = object.downcast_ref::<NativeFunctionObject>() {
+                return Ok(f.realm.clone().unwrap_or_else(|| context.realm().clone()));
+            } else if let Some(bound) = object.downcast_ref::<BoundFunction>() {
+                bound.target_function().clone()
+            } else if let Some(proxy) = object.downcast_ref::<Proxy>() {
+                proxy.try_data()?.0
+            } else {
+                return Ok(context.realm().clone());
+            };
+            object = target;
         }
-
-        if let Some(f) = self.downcast_ref::<NativeFunctionObject>() {
-            return Ok(f.realm.clone().unwrap_or_else(|| context.realm().clone()));
-        }
-
-        if let Some(bound) = self.downcast_ref::<BoundFunction>() {
-            let fun = bound.target_function().clone();
-            return fun.get_function_realm(context);
-        }
-
-        if let Some(proxy) = self.downcast_ref::<Proxy>() {
-            let (fun, _) = proxy.try_data()?;
-            return fun.get_function_realm(context);
-        }
-
-        Ok(context.realm().clone())
     }
 
     /// `7.3.26 CopyDataProperties ( target, source, excludedItems )`
@@ -1509,7 +1509,8 @@ impl JsValue {
         if let Some(bound_function) = function.downcast_ref::<BoundFunction>() {
             // a. Let BC be C.[[BoundTargetFunction]].
             // b. Return ? InstanceofOperator(O, BC).
-            return object.instance_of(&bound_function.target_function().clone().into(), context);
+            let target = bound_function.target_function().clone().into();
+            return stack::descend(|| object.instance_of(&target, context))?;
         }
 
         let Some(mut object) = object.as_object() else {
