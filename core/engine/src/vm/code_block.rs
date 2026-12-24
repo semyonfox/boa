@@ -934,6 +934,19 @@ impl CodeBlock {
     }
 }
 
+impl CodeBlock {
+    /// Functions compiled directly inside this code block.
+    ///
+    /// Only here so the startup benchmark can fingerprint a whole script.
+    #[doc(hidden)]
+    pub fn nested_functions(&self) -> impl Iterator<Item = &Gc<Self>> {
+        self.constants.iter().filter_map(|constant| match constant {
+            Constant::Function(code) => Some(code),
+            _ => None,
+        })
+    }
+}
+
 impl Display for CodeBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = self.name();

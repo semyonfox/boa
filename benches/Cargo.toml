@@ -15,12 +15,17 @@ boa_runtime.workspace = true
 
 [target.x86_64-unknown-linux-gnu.dev-dependencies]
 tikv-jemallocator.workspace = true
+perf-event2 = "0.7"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mimalloc-safe = { workspace = true, features = ["skip_collect_on_exit"] }
 
 [[bench]]
 name = "scripts"
+harness = false
+
+[[bench]]
+name = "startup"
 harness = false
 
 [lints]
