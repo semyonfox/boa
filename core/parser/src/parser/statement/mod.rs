@@ -42,7 +42,7 @@ use crate::{
     Error,
     lexer::{Error as LexError, InputElement, Token, TokenKind, token::EscapeSequence},
     parser::{
-        AllowAwait, AllowReturn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowReturn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::{BindingIdentifier, Initializer, PropertyName},
     },
     source::ReadChar,
@@ -53,7 +53,7 @@ use ast::{
 };
 use boa_ast::{
     self as ast, Keyword, Punctuator, Span, Spanned,
-    pattern::{ArrayPattern, ArrayPatternElement, ObjectPattern, ObjectPatternElement},
+    pattern::{ArrayPattern, ArrayPatternElement, ObjectPattern, ObjectPatternElement, Pattern},
 };
 use boa_interner::Interner;
 use boa_macros::utf16;
@@ -121,14 +121,14 @@ where
 
         match tok.kind() {
             TokenKind::Keyword((Keyword::With, _)) => {
-                WithStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    WithStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::If, _)) => {
-                IfStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    IfStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::Var, _)) => {
                 VariableStatement::new(self.allow_yield, self.allow_await)
@@ -136,18 +136,19 @@ where
                     .map(ast::Statement::from)
             }
             TokenKind::Keyword((Keyword::While, _)) => {
-                WhileStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    WhileStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::Do, _)) => {
-                DoWhileStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    DoWhileStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::For, _)) => {
-                ForStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
+                let parser =
+                    ForStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::Return, _)) => {
                 if self.allow_return.0 {
@@ -173,9 +174,9 @@ where
                     .map(ast::Statement::from)
             }
             TokenKind::Keyword((Keyword::Try, _)) => {
-                TryStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    TryStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Keyword((Keyword::Throw, _)) => {
                 ThrowStatement::new(self.allow_yield, self.allow_await)
@@ -183,14 +184,14 @@ where
                     .map(ast::Statement::from)
             }
             TokenKind::Keyword((Keyword::Switch, _)) => {
-                SwitchStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    SwitchStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Punctuator(Punctuator::OpenBlock) => {
-                BlockStatement::new(self.allow_yield, self.allow_await, self.allow_return)
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from)
+                let parser =
+                    BlockStatement::new(self.allow_yield, self.allow_await, self.allow_return);
+                parse_compound(parser, cursor, interner)
             }
             TokenKind::Punctuator(Punctuator::Semicolon) => {
                 // parse the EmptyStatement
@@ -206,13 +207,12 @@ where
                 if let Some(tok) = tok
                     && matches!(tok.kind(), TokenKind::Punctuator(Punctuator::Colon))
                 {
-                    return LabelledStatement::new(
+                    let parser = LabelledStatement::new(
                         self.allow_yield,
                         self.allow_await,
                         self.allow_return,
-                    )
-                    .parse(cursor, interner)
-                    .map(ast::Statement::from);
+                    );
+                    return parse_compound(parser, cursor, interner);
                 }
 
                 ExpressionStatement::new(self.allow_yield, self.allow_await).parse(cursor, interner)
@@ -227,6 +227,25 @@ where
             }
         }
     }
+}
+
+/// Parses a statement that can have other statements in it, so its nesting has to be checked.
+#[inline(always)] // an extra stack frame would add up
+#[allow(clippy::inline_always)]
+fn parse_compound<R, P>(
+    parser: P,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<ast::Statement>
+where
+    R: ReadChar,
+    P: TokenParser<R>,
+    P::Output: Into<ast::Statement>,
+{
+    descend(cursor, interner, |cursor, interner| {
+        parser.parse(cursor, interner)
+    })
+    .map(Into::into)
 }
 
 /// Reads a list of statements.
@@ -515,7 +534,81 @@ where
 {
     type Output = ObjectPattern;
 
+    #[inline]
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        descend(cursor, interner, |cursor, interner| {
+            self.parse_inner(cursor, interner)
+        })
+    }
+}
+
+impl ObjectBindingPattern {
+    // these aren't inlined to keep the stack frame of `parse_inner` small, as that one recurses
+
+    #[inline(never)]
+    fn parse_property_name<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::property::PropertyName> {
+        let name = PropertyName::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
+        cursor.expect(
+            TokenKind::Punctuator(Punctuator::Colon),
+            "object binding pattern",
+            interner,
+        )?;
+        Ok(name)
+    }
+
+    #[inline(never)]
+    fn parse_single_name<R: ReadChar>(
+        self,
+        name: Option<ast::property::PropertyName>,
+        patterns: &mut Vec<ObjectPatternElement>,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<()> {
+        // TODO: Currently parses only BindingIdentifier.
+        //       Should parse https://tc39.es/ecma262/#prod-PropertyName
+        let ident =
+            BindingIdentifier::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
+        let mut default_init =
+            parse_default_init(self.allow_yield, self.allow_await, cursor, interner)?;
+        if let Some(init) = &mut default_init {
+            init.set_anonymous_function_definition_name(&ident);
+        }
+        patterns.push(ObjectPatternElement::SingleName {
+            ident,
+            name: name.unwrap_or_else(|| ident.into()),
+            default_init,
+        });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_pattern<R: ReadChar>(
+        self,
+        name: ast::property::PropertyName,
+        pattern: Pattern,
+        patterns: &mut Vec<ObjectPatternElement>,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<()> {
+        let default_init =
+            parse_default_init(self.allow_yield, self.allow_await, cursor, interner)?;
+        patterns.push(ObjectPatternElement::Pattern {
+            name,
+            pattern,
+            default_init,
+        });
+        Ok(())
+    }
+
+    fn parse_inner<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ObjectPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBlock),
@@ -533,25 +626,15 @@ where
             let token = cursor.peek(0, interner).or_abrupt()?;
             match token.kind() {
                 TokenKind::Punctuator(Punctuator::CloseBlock) => {
-                    let end = cursor
-                        .expect(
-                            TokenKind::Punctuator(Punctuator::CloseBlock),
-                            "object binding pattern",
-                            interner,
-                        )?
-                        .span()
-                        .end();
+                    let end = token.span().end();
+                    cursor.advance(interner);
                     return Ok(ObjectPattern::new(
                         patterns.into_boxed_slice(),
                         Span::new(start, end),
                     ));
                 }
                 TokenKind::Punctuator(Punctuator::Spread) => {
-                    cursor.expect(
-                        TokenKind::Punctuator(Punctuator::Spread),
-                        "object binding pattern",
-                        interner,
-                    )?;
+                    cursor.advance(interner);
                     let ident = BindingIdentifier::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
                     patterns.push(ObjectPatternElement::RestProperty { ident });
@@ -586,134 +669,25 @@ where
                     };
 
                     if is_property_name {
-                        let property_name = PropertyName::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?;
-                        cursor.expect(
-                            TokenKind::Punctuator(Punctuator::Colon),
-                            "object binding pattern",
-                            interner,
-                        )?;
-                        if let Some(peek_token) = cursor.peek(0, interner)? {
-                            match peek_token.kind() {
-                                TokenKind::Punctuator(Punctuator::OpenBlock) => {
-                                    let bindings = Self::new(self.allow_yield, self.allow_await)
-                                        .parse(cursor, interner)?;
-
-                                    if let Some(peek_token) = cursor.peek(0, interner)? {
-                                        match peek_token.kind() {
-                                            TokenKind::Punctuator(Punctuator::Assign) => {
-                                                let init = Initializer::new(
-                                                    true,
-                                                    self.allow_yield,
-                                                    self.allow_await,
-                                                )
-                                                .parse(cursor, interner)?;
-                                                patterns.push(ObjectPatternElement::Pattern {
-                                                    name: property_name,
-                                                    pattern: bindings.into(),
-                                                    default_init: Some(init),
-                                                });
-                                            }
-                                            _ => {
-                                                patterns.push(ObjectPatternElement::Pattern {
-                                                    name: property_name,
-                                                    pattern: bindings.into(),
-                                                    default_init: None,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                TokenKind::Punctuator(Punctuator::OpenBracket) => {
-                                    let bindings = ArrayBindingPattern::new(
-                                        self.allow_yield,
-                                        self.allow_await,
-                                    )
-                                    .parse(cursor, interner)?;
-
-                                    if let Some(peek_token) = cursor.peek(0, interner)? {
-                                        match peek_token.kind() {
-                                            TokenKind::Punctuator(Punctuator::Assign) => {
-                                                let init = Initializer::new(
-                                                    true,
-                                                    self.allow_yield,
-                                                    self.allow_await,
-                                                )
-                                                .parse(cursor, interner)?;
-                                                patterns.push(ObjectPatternElement::Pattern {
-                                                    name: property_name,
-                                                    pattern: bindings.into(),
-                                                    default_init: Some(init),
-                                                });
-                                            }
-                                            _ => {
-                                                patterns.push(ObjectPatternElement::Pattern {
-                                                    name: property_name,
-                                                    pattern: bindings.into(),
-                                                    default_init: None,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    // TODO: Currently parses only BindingIdentifier.
-                                    //       Should parse https://tc39.es/ecma262/#prod-PropertyName
-                                    let ident =
-                                        BindingIdentifier::new(self.allow_yield, self.allow_await)
-                                            .parse(cursor, interner)?;
-
-                                    if let Some(peek_token) = cursor.peek(0, interner)? {
-                                        match peek_token.kind() {
-                                            TokenKind::Punctuator(Punctuator::Assign) => {
-                                                let mut init = Initializer::new(
-                                                    true,
-                                                    self.allow_yield,
-                                                    self.allow_await,
-                                                )
-                                                .parse(cursor, interner)?;
-                                                init.set_anonymous_function_definition_name(&ident);
-                                                patterns.push(ObjectPatternElement::SingleName {
-                                                    ident,
-                                                    name: property_name,
-                                                    default_init: Some(init),
-                                                });
-                                            }
-                                            _ => {
-                                                patterns.push(ObjectPatternElement::SingleName {
-                                                    ident,
-                                                    name: property_name,
-                                                    default_init: None,
-                                                });
-                                            }
-                                        }
-                                    }
-                                }
+                        let name = self.parse_property_name(cursor, interner)?;
+                        let pattern = match cursor.peek(0, interner).or_abrupt()?.kind() {
+                            TokenKind::Punctuator(Punctuator::OpenBlock) => {
+                                Some(self.parse(cursor, interner)?.into())
                             }
+                            TokenKind::Punctuator(Punctuator::OpenBracket) => Some(
+                                ArrayBindingPattern::new(self.allow_yield, self.allow_await)
+                                    .parse(cursor, interner)?
+                                    .into(),
+                            ),
+                            _ => None,
+                        };
+                        if let Some(pattern) = pattern {
+                            self.finish_pattern(name, pattern, &mut patterns, cursor, interner)?;
+                        } else {
+                            self.parse_single_name(Some(name), &mut patterns, cursor, interner)?;
                         }
                     } else {
-                        let name = BindingIdentifier::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?;
-                        match cursor.peek(0, interner)?.map(Token::kind) {
-                            Some(TokenKind::Punctuator(Punctuator::Assign)) => {
-                                let mut init =
-                                    Initializer::new(true, self.allow_yield, self.allow_await)
-                                        .parse(cursor, interner)?;
-                                init.set_anonymous_function_definition_name(&name);
-                                patterns.push(ObjectPatternElement::SingleName {
-                                    ident: name,
-                                    name: name.into(),
-                                    default_init: Some(init),
-                                });
-                            }
-                            _ => {
-                                patterns.push(ObjectPatternElement::SingleName {
-                                    ident: name,
-                                    name: name.into(),
-                                    default_init: None,
-                                });
-                            }
-                        }
+                        self.parse_single_name(None, &mut patterns, cursor, interner)?;
                     }
                 }
             }
@@ -721,11 +695,7 @@ where
             if let Some(peek_token) = cursor.peek(0, interner)?
                 && peek_token.kind() == &TokenKind::Punctuator(Punctuator::Comma)
             {
-                cursor.expect(
-                    TokenKind::Punctuator(Punctuator::Comma),
-                    "object binding pattern",
-                    interner,
-                )?;
+                cursor.advance(interner);
             }
         }
     }
@@ -763,7 +733,20 @@ where
 {
     type Output = ArrayPattern;
 
+    #[inline]
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        descend(cursor, interner, |cursor, interner| {
+            self.parse_inner(cursor, interner)
+        })
+    }
+}
+
+impl ArrayBindingPattern {
+    fn parse_inner<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ArrayPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBracket),
@@ -777,27 +760,18 @@ where
         let mut last_elision_or_first = true;
 
         loop {
-            match cursor.peek(0, interner).or_abrupt()?.kind() {
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            match token.kind() {
                 TokenKind::Punctuator(Punctuator::CloseBracket) => {
-                    let end = cursor
-                        .expect(
-                            TokenKind::Punctuator(Punctuator::CloseBracket),
-                            "array binding pattern",
-                            interner,
-                        )?
-                        .span()
-                        .end();
+                    let end = token.span().end();
+                    cursor.advance(interner);
                     return Ok(ArrayPattern::new(
                         patterns.into_boxed_slice(),
                         Span::new(start, end),
                     ));
                 }
                 TokenKind::Punctuator(Punctuator::Comma) => {
-                    cursor.expect(
-                        TokenKind::Punctuator(Punctuator::Comma),
-                        "array binding pattern",
-                        interner,
-                    )?;
+                    cursor.advance(interner);
                     if last_elision_or_first {
                         patterns.push(ArrayPatternElement::Elision);
                     } else {
@@ -806,11 +780,7 @@ where
                     continue;
                 }
                 TokenKind::Punctuator(Punctuator::Spread) => {
-                    cursor.expect(
-                        TokenKind::Punctuator(Punctuator::Spread),
-                        "array binding pattern",
-                        interner,
-                    )?;
+                    cursor.advance(interner);
 
                     match cursor.peek(0, interner).or_abrupt()?.kind() {
                         TokenKind::Punctuator(Punctuator::OpenBlock) => {
@@ -852,88 +822,45 @@ where
                         Span::new(start, end),
                     ));
                 }
-                TokenKind::Punctuator(Punctuator::OpenBlock) => {
+                TokenKind::Punctuator(open @ (Punctuator::OpenBlock | Punctuator::OpenBracket)) => {
                     last_elision_or_first = false;
 
-                    let bindings = ObjectBindingPattern::new(self.allow_yield, self.allow_await)
-                        .parse(cursor, interner)?;
+                    let pattern = if *open == Punctuator::OpenBlock {
+                        ObjectBindingPattern::new(self.allow_yield, self.allow_await)
+                            .parse(cursor, interner)?
+                            .into()
+                    } else {
+                        self.parse(cursor, interner)?.into()
+                    };
 
-                    match cursor.peek(0, interner).or_abrupt()?.kind() {
-                        TokenKind::Punctuator(Punctuator::Assign) => {
-                            let default_init =
-                                Initializer::new(true, self.allow_yield, self.allow_await)
-                                    .parse(cursor, interner)?;
-                            patterns.push(ArrayPatternElement::Pattern {
-                                pattern: bindings.into(),
-                                default_init: Some(default_init),
-                            });
-                        }
-                        _ => {
-                            patterns.push(ArrayPatternElement::Pattern {
-                                pattern: bindings.into(),
-                                default_init: None,
-                            });
-                        }
-                    }
-                }
-                TokenKind::Punctuator(Punctuator::OpenBracket) => {
-                    last_elision_or_first = false;
-
-                    let bindings =
-                        Self::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
-
-                    match cursor.peek(0, interner).or_abrupt()?.kind() {
-                        TokenKind::Punctuator(Punctuator::Assign) => {
-                            let default_init =
-                                Initializer::new(true, self.allow_yield, self.allow_await)
-                                    .parse(cursor, interner)?;
-                            patterns.push(ArrayPatternElement::Pattern {
-                                pattern: bindings.into(),
-                                default_init: Some(default_init),
-                            });
-                        }
-                        _ => {
-                            patterns.push(ArrayPatternElement::Pattern {
-                                pattern: bindings.into(),
-                                default_init: None,
-                            });
-                        }
-                    }
+                    let default_init =
+                        parse_default_init(self.allow_yield, self.allow_await, cursor, interner)?;
+                    patterns.push(ArrayPatternElement::Pattern {
+                        pattern,
+                        default_init,
+                    });
                 }
                 _ => {
                     last_elision_or_first = false;
 
                     let ident = BindingIdentifier::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
-                    match cursor.peek(0, interner).or_abrupt()?.kind() {
-                        TokenKind::Punctuator(Punctuator::Assign) => {
-                            let mut init =
-                                Initializer::new(true, self.allow_yield, self.allow_await)
-                                    .parse(cursor, interner)?;
-                            init.set_anonymous_function_definition_name(&ident);
-                            patterns.push(ArrayPatternElement::SingleName {
-                                ident,
-                                default_init: Some(init),
-                            });
-                        }
-                        _ => {
-                            patterns.push(ArrayPatternElement::SingleName {
-                                ident,
-                                default_init: None,
-                            });
-                        }
+                    let mut default_init =
+                        parse_default_init(self.allow_yield, self.allow_await, cursor, interner)?;
+                    if let Some(init) = &mut default_init {
+                        init.set_anonymous_function_definition_name(&ident);
                     }
+                    patterns.push(ArrayPatternElement::SingleName {
+                        ident,
+                        default_init,
+                    });
                 }
             }
 
             if let Some(peek_token) = cursor.peek(0, interner)?
                 && peek_token.kind() == &TokenKind::Punctuator(Punctuator::Comma)
             {
-                cursor.expect(
-                    TokenKind::Punctuator(Punctuator::Comma),
-                    "array binding pattern",
-                    interner,
-                )?;
+                cursor.advance(interner);
                 if last_elision_or_first {
                     patterns.push(ArrayPatternElement::Elision);
                 } else {
@@ -941,6 +868,23 @@ where
                 }
             }
         }
+    }
+}
+
+/// Parses the default value of a binding in a pattern if it has one.
+fn parse_default_init<R: ReadChar>(
+    allow_yield: AllowYield,
+    allow_await: AllowAwait,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<Option<ast::Expression>> {
+    match cursor.peek(0, interner)?.map(Token::kind) {
+        Some(TokenKind::Punctuator(Punctuator::Assign)) => {
+            Initializer::new(true, allow_yield, allow_await)
+                .parse(cursor, interner)
+                .map(Some)
+        }
+        _ => Ok(None),
     }
 }
 

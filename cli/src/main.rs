@@ -289,6 +289,15 @@ impl Drop for Counters {
     }
 }
 
+/// The name of the error that a script would see for this parser error.
+fn parse_error_name(err: &boa_parser::Error) -> &'static str {
+    if matches!(err, boa_parser::Error::TooDeep { .. }) {
+        "RangeError"
+    } else {
+        "SyntaxError"
+    }
+}
+
 /// Dumps the AST to stdout with format controlled by the given arguments.
 ///
 /// Returns a error of type String with a error message,
@@ -310,7 +319,7 @@ fn dump<R: ReadChar>(
                     let _timer = counters.new_timer("Parsing");
                     parser
                         .parse_module(&scope, context.interner_mut())
-                        .map_err(|e| eyre!("Uncaught SyntaxError: {e}"))?
+                        .map_err(|e| eyre!("Uncaught {}: {e}", parse_error_name(&e)))?
                 };
                 let _timer = counters.new_timer("AST generation");
                 match arg {
@@ -326,7 +335,7 @@ fn dump<R: ReadChar>(
                     let _timer = counters.new_timer("Parsing");
                     parser
                         .parse_script(&scope, context.interner_mut())
-                        .map_err(|e| eyre!("Uncaught SyntaxError: {e}"))?
+                        .map_err(|e| eyre!("Uncaught {}: {e}", parse_error_name(&e)))?
                 };
 
                 if args.optimize {

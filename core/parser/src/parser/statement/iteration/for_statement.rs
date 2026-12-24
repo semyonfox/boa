@@ -22,7 +22,7 @@ use crate::{
     source::ReadChar,
 };
 use ast::{
-    declaration::Binding,
+    declaration::{Binding, Variable, VariableList},
     operations::{bound_names, var_declared_names},
 };
 use boa_ast::{
@@ -388,62 +388,63 @@ fn initializer_to_iterable_loop_initializer(
             }
         }
         ForLoopInitializer::Lexical(initializer) => {
-            match initializer.declaration().variable_list().as_ref() {
-                [decl] => {
-                    if decl.init().is_some() {
-                        return Err(Error::lex(LexError::Syntax(
-                        format!("a lexical declaration in the head of a {loop_type} loop can't have an initializer")
-                            .into(),
-                        position,
-                    )));
-                    }
-                    Ok(match initializer.declaration() {
-                        ast::declaration::LexicalDeclaration::Const(_) => {
-                            IterableLoopInitializer::Const(decl.binding().clone())
-                        }
-                        ast::declaration::LexicalDeclaration::Let(_)
-                        | ast::declaration::LexicalDeclaration::Using(_)
-                        | ast::declaration::LexicalDeclaration::AwaitUsing(_) => {
-                            IterableLoopInitializer::Let(decl.binding().clone())
-                        }
-                    })
-                }
-                _ => Err(Error::lex(LexError::Syntax(
-                    format!("only one variable can be declared in the head of a {loop_type} loop")
+            let declaration = initializer.into_declaration();
+            let is_const = declaration.is_const();
+            let (ast::declaration::LexicalDeclaration::Const(list)
+            | ast::declaration::LexicalDeclaration::Let(list)
+            | ast::declaration::LexicalDeclaration::Using(list)
+            | ast::declaration::LexicalDeclaration::AwaitUsing(list)) = declaration;
+            let decl = only_variable(list, loop_type, position)?;
+            if decl.init().is_some() {
+                return Err(Error::lex(LexError::Syntax(
+                    format!("a lexical declaration in the head of a {loop_type} loop can't have an initializer")
                         .into(),
                     position,
-                ))),
+                )));
             }
+            let binding = decl.into_binding();
+            Ok(if is_const {
+                IterableLoopInitializer::Const(binding)
+            } else {
+                IterableLoopInitializer::Let(binding)
+            })
         }
-        ForLoopInitializer::Var(decl) => match decl.0.as_ref() {
-            [declaration] => {
-                // https://tc39.es/ecma262/#sec-initializers-in-forin-statement-heads
-                let is_pattern = matches!(declaration.binding(), Binding::Pattern(_));
-                if declaration.init().is_some()
-                    && (cfg!(not(feature = "annex-b")) || strict || !in_loop || is_pattern)
-                {
-                    return Err(Error::lex(LexError::Syntax(
-                        format!(
-                            "{}a {} declaration in the head of a {loop_type} loop \
-                            cannot have an initializer",
-                            if strict { "in strict mode, " } else { "" },
-                            if is_pattern {
-                                "binding pattern"
-                            } else {
-                                "binding declaration"
-                            }
-                        )
-                        .into(),
-                        position,
-                    )));
-                }
-                Ok(IterableLoopInitializer::Var(declaration.clone()))
-            }
-            _ => Err(Error::lex(LexError::Syntax(
-                format!("only one variable can be declared in the head of a {loop_type} loop")
+        ForLoopInitializer::Var(decl) => {
+            let declaration = only_variable(decl.0, loop_type, position)?;
+            // https://tc39.es/ecma262/#sec-initializers-in-forin-statement-heads
+            let is_pattern = matches!(declaration.binding(), Binding::Pattern(_));
+            if declaration.init().is_some()
+                && (cfg!(not(feature = "annex-b")) || strict || !in_loop || is_pattern)
+            {
+                return Err(Error::lex(LexError::Syntax(
+                    format!(
+                        "{}a {} declaration in the head of a {loop_type} loop \
+                        cannot have an initializer",
+                        if strict { "in strict mode, " } else { "" },
+                        if is_pattern {
+                            "binding pattern"
+                        } else {
+                            "binding declaration"
+                        }
+                    )
                     .into(),
-                position,
-            ))),
-        },
+                    position,
+                )));
+            }
+            Ok(IterableLoopInitializer::Var(declaration))
+        }
     }
+}
+
+/// Takes the variable out of a list that has to have exactly one.
+fn only_variable(list: VariableList, loop_type: &str, position: Position) -> ParseResult<Variable> {
+    let list: Box<[Variable]> = list.into();
+    let Ok(one) = <Box<[Variable; 1]>>::try_from(list) else {
+        return Err(Error::lex(LexError::Syntax(
+            format!("only one variable can be declared in the head of a {loop_type} loop").into(),
+            position,
+        )));
+    };
+    let [variable] = *one;
+    Ok(variable)
 }

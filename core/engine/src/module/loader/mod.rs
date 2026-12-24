@@ -20,6 +20,18 @@ use crate::module::{ImportAttribute, ModuleRequest};
 
 pub mod embedded;
 
+/// Adds the module to a syntax error. A module that is nested too deeply gives a range error,
+/// which stays as it is.
+fn parse_error(err: JsError, message: String) -> JsError {
+    if err.as_native().is_some_and(JsNativeError::is_range) {
+        return err;
+    }
+    JsNativeError::syntax()
+        .with_message(message)
+        .with_cause(err)
+        .into()
+}
+
 /// Resolves paths from the referrer and the specifier, normalize the paths and ensure the path
 /// is within a base. If the base is empty, that last verification will be skipped.
 ///
@@ -431,11 +443,10 @@ impl ModuleLoader for SimpleModuleLoader {
                         let json_string = js_string!(json_content.as_str());
                         Module::parse_json(json_string, &mut context.borrow_mut()).map_err(
                             |err| {
-                                JsNativeError::syntax()
-                                    .with_message(format!(
-                                        "could not parse JSON module `{short_path}`"
-                                    ))
-                                    .with_cause(err)
+                                parse_error(
+                                    err,
+                                    format!("could not parse JSON module `{short_path}`"),
+                                )
                             },
                         )?
                     }
@@ -456,9 +467,7 @@ impl ModuleLoader for SimpleModuleLoader {
                         .with_cause(JsError::from_rust(err))
                 })?;
                 Module::parse(source, None, &mut context.borrow_mut()).map_err(|err| {
-                    JsNativeError::syntax()
-                        .with_message(format!("could not parse module `{short_path}`"))
-                        .with_cause(err)
+                    parse_error(err, format!("could not parse module `{short_path}`"))
                 })?
             };
 

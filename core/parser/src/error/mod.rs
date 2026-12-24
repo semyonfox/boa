@@ -103,6 +103,14 @@ pub enum Error {
         err: &'static str,
     },
 
+    /// The code nests too deeply for the native stack, even though it might be valid.
+    TooDeep {
+        /// Position of the source code that was too deep.
+        // boxed, as it would fill the padding after the tag, which makes the results of all the
+        // parser functions slower to copy
+        position: Box<Position>,
+    },
+
     /// Catch all General Error
     General {
         /// The error message.
@@ -244,6 +252,12 @@ impl fmt::Display for Error {
             Self::General { message, position } => write!(
                 f,
                 "{message} at line {}, col {}",
+                position.line_number(),
+                position.column_number()
+            ),
+            Self::TooDeep { position } => write!(
+                f,
+                "code is nested too deeply at line {}, col {}",
                 position.line_number(),
                 position.column_number()
             ),

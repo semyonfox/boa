@@ -11,7 +11,7 @@ use crate::{
     Error,
     lexer::{Error as LexError, TokenKind},
     parser::{
-        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::{
             FormalParameterListOrExpression, await_expr::AwaitExpression, update::UpdateExpression,
         },
@@ -61,123 +61,76 @@ where
 {
     type Output = FormalParameterListOrExpression;
 
+    #[inline]
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        descend(cursor, interner, |cursor, interner| {
+            self.parse_inner(cursor, interner)
+        })
+    }
+}
+
+impl UnaryExpression {
+    fn parse_inner<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
         let token_start = tok.span().start();
-        match tok.kind() {
-            TokenKind::Keyword((Keyword::Delete | Keyword::Void | Keyword::TypeOf, true)) => Err(
-                Error::general("Keyword must not contain escaped characters", token_start),
-            ),
-            TokenKind::Keyword((Keyword::Delete, false)) => {
-                cursor.advance(interner);
-                let position = cursor.peek(0, interner).or_abrupt()?.span().start();
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-
-                match target.flatten() {
-                    Expression::Identifier(_) if cursor.strict() => {
-                        return Err(Error::lex(LexError::Syntax(
-                            "cannot delete variables in strict mode".into(),
-                            token_start,
-                        )));
-                    }
-                    Expression::PropertyAccess(PropertyAccess::Private(_)) => {
-                        return Err(Error::lex(LexError::Syntax(
-                            "cannot delete private fields".into(),
-                            position,
-                        )));
-                    }
-                    _ => {}
-                }
-
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Delete,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Keyword((Keyword::Void, false)) => {
-                cursor.advance(interner);
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Void,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Keyword((Keyword::TypeOf, false)) => {
-                cursor.advance(interner);
-
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::TypeOf,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Punctuator(Punctuator::Add) => {
-                cursor.advance(interner);
-
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Plus,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Punctuator(Punctuator::Sub) => {
-                cursor.advance(interner);
-
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Minus,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Punctuator(Punctuator::Neg) => {
-                cursor.advance(interner);
-
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Tilde,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
-            }
-            TokenKind::Punctuator(Punctuator::Not) => {
-                cursor.advance(interner);
-
-                let target = self.parse(cursor, interner)?.try_into_expression()?;
-                let target_span_end = target.span().end();
-                Ok(Unary::new(
-                    UnaryOp::Not,
-                    target,
-                    Span::new(token_start, target_span_end),
-                )
-                .into())
+        let op = match tok.kind() {
+            TokenKind::Keyword((Keyword::Delete | Keyword::Void | Keyword::TypeOf, true)) => {
+                return Err(Error::general(
+                    "Keyword must not contain escaped characters",
+                    token_start,
+                ));
             }
             TokenKind::Keyword((Keyword::Await, true)) if self.allow_await.0 => {
-                Err(Error::general(
+                return Err(Error::general(
                     "Keyword 'await' must not contain escaped characters",
                     token_start,
-                ))
+                ));
             }
             TokenKind::Keyword((Keyword::Await, false)) if self.allow_await.0 => {
-                Ok((AwaitExpression::new(self.allow_yield).parse(cursor, interner)?).into())
+                return Ok(AwaitExpression::new(self.allow_yield)
+                    .parse(cursor, interner)?
+                    .into());
             }
-            _ => UpdateExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner),
+            TokenKind::Keyword((Keyword::Delete, false)) => UnaryOp::Delete,
+            TokenKind::Keyword((Keyword::Void, false)) => UnaryOp::Void,
+            TokenKind::Keyword((Keyword::TypeOf, false)) => UnaryOp::TypeOf,
+            TokenKind::Punctuator(Punctuator::Add) => UnaryOp::Plus,
+            TokenKind::Punctuator(Punctuator::Sub) => UnaryOp::Minus,
+            TokenKind::Punctuator(Punctuator::Neg) => UnaryOp::Tilde,
+            TokenKind::Punctuator(Punctuator::Not) => UnaryOp::Not,
+            _ => {
+                return UpdateExpression::new(self.allow_yield, self.allow_await)
+                    .parse(cursor, interner);
+            }
+        };
+
+        cursor.advance(interner);
+        let target_start = cursor.peek(0, interner).or_abrupt()?.span().start();
+        let target = self.parse(cursor, interner)?.try_into_expression()?;
+
+        if op == UnaryOp::Delete {
+            match target.flatten() {
+                Expression::Identifier(_) if cursor.strict() => {
+                    return Err(Error::lex(LexError::Syntax(
+                        "cannot delete variables in strict mode".into(),
+                        token_start,
+                    )));
+                }
+                Expression::PropertyAccess(PropertyAccess::Private(_)) => {
+                    return Err(Error::lex(LexError::Syntax(
+                        "cannot delete private fields".into(),
+                        target_start,
+                    )));
+                }
+                _ => {}
+            }
         }
+
+        let span = Span::new(token_start, target.span().end());
+        Ok(Unary::new(op, target, span).into())
     }
 }

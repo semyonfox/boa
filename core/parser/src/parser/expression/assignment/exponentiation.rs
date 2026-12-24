@@ -10,7 +10,7 @@
 use crate::{
     lexer::TokenKind,
     parser::{
-        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::{
             FormalParameterListOrExpression, primary::parse_lone_operand, unary::UnaryExpression,
             update::UpdateExpression,
@@ -110,7 +110,10 @@ where
             return Ok(Binary::new(
                 ArithmeticOp::Exp.into(),
                 lhs,
-                self.parse(cursor, interner)?.try_into_expression()?,
+                descend(cursor, interner, |cursor, interner| {
+                    self.parse(cursor, interner)
+                })?
+                .try_into_expression()?,
             )
             .into());
         }

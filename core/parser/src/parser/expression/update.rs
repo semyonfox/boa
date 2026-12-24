@@ -59,10 +59,13 @@ impl UpdateExpression {
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-static-semantics-assignmenttargettype
 fn into_simple(
-    expr: Expression,
+    mut expr: Expression,
     position: Position,
     strict: bool,
 ) -> ParseResult<Option<UpdateTarget>> {
+    while let Expression::Parenthesized(p) = expr {
+        expr = p.into_expression();
+    }
     match expr {
         Expression::Identifier(ident) => {
             if strict {
@@ -71,7 +74,6 @@ fn into_simple(
             Ok(Some(UpdateTarget::Identifier(ident)))
         }
         Expression::PropertyAccess(access) => Ok(Some(UpdateTarget::PropertyAccess(access))),
-        Expression::Parenthesized(p) => into_simple(p.into_expression(), position, strict),
         _ => Ok(None),
     }
 }
@@ -150,7 +152,6 @@ where
         let FormalParameterListOrExpression::Expression(lhs) = lhs else {
             return Ok(lhs);
         };
-        let lhs_span_start = lhs.span().start();
 
         if cursor.peek_is_line_terminator(0, interner)?.unwrap_or(true) {
             return Ok(lhs.into());
@@ -164,6 +165,7 @@ where
                     cursor
                         .next(interner)?
                         .expect("Punctuator::Inc token disappeared");
+                    let lhs_span_start = lhs.span().start();
 
                     // https://tc39.es/ecma262/#sec-update-expressions-static-semantics-early-errors
                     return (into_simple(lhs, position, cursor.strict())?).map_or_else(
@@ -187,6 +189,7 @@ where
                     cursor
                         .next(interner)?
                         .expect("Punctuator::Dec token disappeared");
+                    let lhs_span_start = lhs.span().start();
 
                     // https://tc39.es/ecma262/#sec-update-expressions-static-semantics-early-errors
                     return (into_simple(lhs, position, cursor.strict())?).map_or_else(

@@ -22,9 +22,9 @@ mod tests;
 
 use crate::{
     Error,
-    lexer::{InputElement, TokenKind},
+    lexer::{InputElement, Token, TokenKind},
     parser::{
-        AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::assignment::ExponentiationExpression,
     },
     source::ReadChar,
@@ -206,72 +206,55 @@ where
         let mut previous = self.previous;
 
         while let Some(tok) = cursor.peek(0, interner)? {
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::BoolAnd) => {
-                    if previous == PreviousExpr::Coalesce {
-                        return Err(Error::expected(
-                            ["??".to_owned()],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "logical expression (cannot use '??' without parentheses within '||' or '&&')",
-                        ));
-                    }
-                    cursor.advance(interner);
-                    previous = PreviousExpr::Logical;
-                    let rhs =
-                        BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?
-                            .try_into_expression()?;
-
-                    current_node =
-                        Binary::new(BinaryOp::Logical(LogicalOp::And), current_node, rhs).into();
-                }
-                TokenKind::Punctuator(Punctuator::BoolOr) => {
-                    if previous == PreviousExpr::Coalesce {
-                        return Err(Error::expected(
-                            ["??".to_owned()],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "logical expression (cannot use '??' without parentheses within '||' or '&&')",
-                        ));
-                    }
-                    cursor.advance(interner);
-                    previous = PreviousExpr::Logical;
-                    let rhs = Self::with_previous(
-                        self.allow_in,
-                        self.allow_yield,
-                        self.allow_await,
-                        PreviousExpr::Logical,
-                    )
-                    .parse(cursor, interner)?
-                    .try_into_expression()?;
-                    current_node =
-                        Binary::new(BinaryOp::Logical(LogicalOp::Or), current_node, rhs).into();
-                }
-                TokenKind::Punctuator(Punctuator::Coalesce) => {
-                    if previous == PreviousExpr::Logical {
-                        return Err(Error::expected(
-                            ["&&".to_owned(), "||".to_owned()],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "cannot use '??' unparenthesized within '||' or '&&'",
-                        ));
-                    }
-                    cursor.advance(interner);
-                    previous = PreviousExpr::Coalesce;
-                    let rhs =
-                        BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?
-                            .try_into_expression()?;
-                    current_node =
-                        Binary::new(BinaryOp::Logical(LogicalOp::Coalesce), current_node, rhs)
-                            .into();
-                }
+            let op = match tok.kind() {
+                TokenKind::Punctuator(Punctuator::BoolAnd) => LogicalOp::And,
+                TokenKind::Punctuator(Punctuator::BoolOr) => LogicalOp::Or,
+                TokenKind::Punctuator(Punctuator::Coalesce) => LogicalOp::Coalesce,
                 _ => break,
+            };
+            let kind = if op == LogicalOp::Coalesce {
+                PreviousExpr::Coalesce
+            } else {
+                PreviousExpr::Logical
+            };
+            if previous != PreviousExpr::None && previous != kind {
+                return Err(mixed_coalesce(tok, previous, interner));
             }
+            cursor.advance(interner);
+            previous = kind;
+
+            let rhs = if op == LogicalOp::Or {
+                let rhs =
+                    Self::with_previous(self.allow_in, self.allow_yield, self.allow_await, kind);
+                descend(cursor, interner, |cursor, interner| {
+                    rhs.parse(cursor, interner)
+                })
+            } else {
+                BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                    .parse(cursor, interner)
+            };
+            let rhs = rhs?.try_into_expression()?;
+            current_node = Binary::new(BinaryOp::Logical(op), current_node, rhs).into();
         }
         Ok(current_node.into())
     }
+}
+
+/// Creates the error for a `??` that is mixed with `||` or `&&` without parentheses.
+#[cold]
+fn mixed_coalesce(token: &Token, previous: PreviousExpr, interner: &Interner) -> Error {
+    let (expected, context) = if previous == PreviousExpr::Coalesce {
+        (
+            vec!["??".to_owned()],
+            "logical expression (cannot use '??' without parentheses within '||' or '&&')",
+        )
+    } else {
+        (
+            vec!["&&".to_owned(), "||".to_owned()],
+            "cannot use '??' unparenthesized within '||' or '&&'",
+        )
+    };
+    Error::expected(expected, token.to_string(interner), token.span(), context)
 }
 
 /// How tightly a binary operator binds to its operands, from loosest to tightest.

@@ -5,7 +5,7 @@ use crate::{
     Error,
     lexer::{Error as LexError, TokenKind, token::ContainsEscapeSequence},
     parser::{
-        AllowAwait, AllowDefault, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowDefault, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::{
             AssignmentExpression, AsyncGeneratorMethod, AsyncMethod, BindingIdentifier,
             GeneratorMethod, LeftHandSideExpression, PropertyName,
@@ -255,9 +255,10 @@ where
             interner,
         )?;
 
-        let lhs = LeftHandSideExpression::new(self.allow_yield, self.allow_await)
-            .parse(cursor, interner)?
-            .try_into_expression()?;
+        let lhs = descend(cursor, interner, |cursor, interner| {
+            LeftHandSideExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)
+        })?
+        .try_into_expression()?;
 
         Ok(lhs)
     }

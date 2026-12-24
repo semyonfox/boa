@@ -20,13 +20,14 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{
-    Position, StatementList,
+    Position, Spanned, StatementList,
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
         contains_invalid_object_literal, lexically_declared_names, var_declared_names,
     },
     scope::Scope,
+    stack::{self, TooDeep},
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
@@ -55,6 +56,32 @@ where
     ///
     /// It will fail if the cursor is not placed at the beginning of the expected non-terminal.
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output>;
+}
+
+/// Calls `parse`, or returns an error if the code nests too deeply for the native stack.
+///
+/// Every recursion that the source text controls has to go through this. It's never inlined to not
+/// add anything to the stack frame of the caller.
+#[inline(never)]
+fn descend<R: ReadChar, T>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+    parse: impl FnOnce(&mut Cursor<R>, &mut Interner) -> ParseResult<T>,
+) -> ParseResult<T> {
+    match stack::descend(|| parse(cursor, interner)) {
+        Ok(result) => result,
+        Err(TooDeep) => Err(too_deep(cursor, interner)),
+    }
+}
+
+#[cold]
+fn too_deep<R: ReadChar>(cursor: &mut Cursor<R>, interner: &mut Interner) -> Error {
+    match cursor.peek(0, interner).or_abrupt() {
+        Ok(token) => Error::TooDeep {
+            position: token.span().start().into(),
+        },
+        Err(error) => error,
+    }
 }
 
 /// Boolean representing if the parser should allow a `yield` keyword.

@@ -25,7 +25,7 @@ pub(in crate::parser) use self::{
 use crate::{
     Error,
     lexer::{Token, TokenKind},
-    parser::{AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser},
+    parser::{AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend},
     source::ReadChar,
 };
 use boa_ast::{self as ast, Keyword, Punctuator, Spanned, declaration::ImportAttribute};
@@ -64,7 +64,20 @@ where
 {
     type Output = ast::Declaration;
 
+    #[inline]
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        descend(cursor, interner, |cursor, interner| {
+            self.parse_inner(cursor, interner)
+        })
+    }
+}
+
+impl Declaration {
+    fn parse_inner<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Declaration> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
         match tok.kind() {

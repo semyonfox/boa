@@ -4,7 +4,7 @@ mod format;
 
 use std::convert::TryInto;
 
-use crate::{Parser, Source};
+use crate::{Error, Parser, Source};
 use boa_ast::{
     Expression, LinearPosition, LinearSpan, Module, ModuleItem, ModuleItemList, Script, Span,
     Statement, StatementList, StatementListItem,
@@ -829,4 +829,31 @@ fn debugger_statement() {
 fn invalid_arrow_function() {
     check_invalid_script(r#"(!()=>"#);
     check_invalid_script(r#"!()=>{}"#);
+}
+
+#[test]
+fn deep_nesting() {
+    let shapes = [
+        ("", "("),
+        ("", "a => "),
+        ("", "a = "),
+        ("", "!"),
+        ("", "++"),
+        ("", "1 || "),
+        ("", "1 ** "),
+        ("", "new "),
+        ("0, ", "class extends "),
+        ("", "l: "),
+        ("", "{"),
+        ("", "function f() {"),
+        ("", "class A { static {"),
+        ("let ", "["),
+        ("let ", "{ a: "),
+    ];
+    for (start, repeated) in shapes {
+        let source = format!("{start}{}", repeated.repeat(100_000));
+        let result = Parser::new(Source::from_bytes(&source))
+            .parse_script(&Scope::new_global(), &mut Interner::default());
+        assert!(matches!(result, Err(Error::TooDeep { .. })), "{repeated}");
+    }
 }

@@ -613,3 +613,26 @@ fn fix_index_access_in_finally_jump_table_in_function() {
         })()
     "#})]);
 }
+
+#[test]
+fn deeply_nested_code() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const deep = "[".repeat(1e5) + "]".repeat(1e5);
+            function errorName(f) {
+                try {
+                    f();
+                } catch (e) {
+                    return e.name;
+                }
+            }
+        "#}),
+        TestAction::assert_eq("errorName(() => eval(deep))", js_str!("RangeError")),
+        TestAction::assert_eq("errorName(() => Function(deep))", js_str!("RangeError")),
+        TestAction::assert_eq(
+            "errorName(() => Function(`a = ${deep}`, ''))",
+            js_str!("RangeError"),
+        ),
+        TestAction::assert_eq("errorName(() => JSON.parse(deep))", js_str!("RangeError")),
+    ]);
+}

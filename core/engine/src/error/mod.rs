@@ -18,7 +18,9 @@ use crate::{
         shadow_stack::{Backtrace, ErrorStack, ShadowEntry},
     },
 };
+use boa_ast::stack::{self, TooDeep};
 use boa_gc::{Finalize, Trace, custom_trace};
+use rustc_hash::FxHashSet;
 use std::{borrow::Cow, error, fmt};
 use thiserror::Error;
 
@@ -753,6 +755,21 @@ impl JsError {
     /// );
     /// ```
     pub fn into_erased(self, context: &mut Context) -> JsErasedError {
+        self.into_erased_inner(&mut FxHashSet::default(), context)
+    }
+
+    fn into_erased_inner(
+        self,
+        parents: &mut FxHashSet<JsObject>,
+        context: &mut Context,
+    ) -> JsErasedError {
+        let object = self.as_opaque().and_then(JsValue::as_object);
+        if object.as_ref().is_some_and(|o| parents.contains(o)) {
+            return JsErasedError {
+                inner: ErasedRepr::Opaque(Cow::Borrowed("[Cycle]")),
+            };
+        }
+
         let native = match self.try_native(context) {
             Ok(native) => native,
             Err(TryNativeError::EngineError { source }) => {
@@ -774,15 +791,20 @@ impl JsError {
             ..
         } = native;
 
-        let cause = cause.map(|err| Box::new(err.into_erased(context)));
+        parents.extend(object.clone());
+
+        let mut erase = |err: Self| {
+            stack::descend(|| err.into_erased_inner(parents, context)).unwrap_or(JsErasedError {
+                inner: ErasedRepr::Opaque(Cow::Borrowed("[...]")),
+            })
+        };
+
+        let cause = cause.map(|err| Box::new(erase(*err)));
 
         let kind = match kind {
-            JsNativeErrorKind::Aggregate(errors) => JsErasedNativeErrorKind::Aggregate(
-                errors
-                    .into_iter()
-                    .map(|err| err.into_erased(context))
-                    .collect(),
-            ),
+            JsNativeErrorKind::Aggregate(errors) => {
+                JsErasedNativeErrorKind::Aggregate(errors.into_iter().map(erase).collect())
+            }
             JsNativeErrorKind::Error => JsErasedNativeErrorKind::Error,
             JsNativeErrorKind::Eval => JsErasedNativeErrorKind::Eval,
             JsNativeErrorKind::Range => JsErasedNativeErrorKind::Range,
@@ -791,6 +813,10 @@ impl JsError {
             JsNativeErrorKind::Type => JsErasedNativeErrorKind::Type,
             JsNativeErrorKind::Uri => JsErasedNativeErrorKind::Uri,
         };
+
+        if let Some(object) = &object {
+            parents.remove(object);
+        }
 
         JsErasedError {
             inner: ErasedRepr::Native(JsErasedNativeError {
@@ -850,6 +876,12 @@ impl From<EngineError> for JsError {
 impl From<RuntimeLimitError> for JsError {
     fn from(value: RuntimeLimitError) -> Self {
         EngineError::from(value).into()
+    }
+}
+
+impl From<TooDeep> for JsError {
+    fn from(_: TooDeep) -> Self {
+        RuntimeLimitError::Recursion.into()
     }
 }
 
@@ -1398,7 +1430,12 @@ impl JsNativeError {
 impl From<boa_parser::Error> for JsNativeError {
     #[cfg_attr(feature = "native-backtrace", track_caller)]
     fn from(err: boa_parser::Error) -> Self {
-        Self::syntax().with_message(err.to_string())
+        let native = if matches!(err, boa_parser::Error::TooDeep { .. }) {
+            Self::range()
+        } else {
+            Self::syntax()
+        };
+        native.with_message(err.to_string())
     }
 }
 
@@ -1602,6 +1639,7 @@ pub enum ErasedEngineError {
 /// since any `JsError` that is a [`JsValue`] is converted to its string representation
 /// instead. This will lose information if that value was an object, a symbol or a big int.
 #[derive(Debug, Clone, Trace, Finalize, PartialEq, Eq)]
+#[boa_gc(unsafe_no_drop)]
 pub struct JsErasedError {
     inner: ErasedRepr,
 }
@@ -1611,6 +1649,20 @@ enum ErasedRepr {
     Native(JsErasedNativeError),
     Opaque(Cow<'static, str>),
     Engine(ErasedEngineError),
+}
+
+impl Drop for JsErasedError {
+    fn drop(&mut self) {
+        // long chains of causes would overflow the stack
+        if let ErasedRepr::Native(err) = &mut self.inner {
+            stack::grow(|| {
+                err.cause = None;
+                if let JsErasedNativeErrorKind::Aggregate(errors) = &mut err.kind {
+                    errors.clear();
+                }
+            });
+        }
+    }
 }
 
 impl fmt::Display for JsErasedError {

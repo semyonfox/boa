@@ -507,8 +507,8 @@ impl BuiltInFunctionObject {
             let parameters = parser
                 .parse_formal_parameters(context.interner_mut(), generator, r#async)
                 .map_err(|e| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to parse function parameters: {e}"))
+                    let message = format!("failed to parse function parameters: {e}");
+                    JsNativeError::from(e).with_message(message)
                 })?;
 
             // It is a Syntax Error if FormalParameters Contains YieldExpression is true.
@@ -556,8 +556,8 @@ impl BuiltInFunctionObject {
             let body = parser
                 .parse_function_body(context.interner_mut(), generator, r#async)
                 .map_err(|e| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to parse function body: {e}"))
+                    let message = format!("failed to parse function body: {e}");
+                    JsNativeError::from(e).with_message(message)
                 })?;
 
             // It is a Syntax Error if AllPrivateIdentifiersValid of StatementList with argument « »

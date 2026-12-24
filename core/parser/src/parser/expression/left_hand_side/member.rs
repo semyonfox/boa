@@ -10,7 +10,7 @@ use crate::{
     Error,
     lexer::{InputElement, TokenKind, token::ContainsEscapeSequence},
     parser::{
-        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, descend,
         expression::{
             Expression, FormalParameterListOrExpression,
             left_hand_side::template::TaggedTemplateLiteral, primary::PrimaryExpression,
@@ -138,7 +138,10 @@ where
                         }
                     }
                 } else {
-                    let lhs_inner = self.parse(cursor, interner)?.try_into_expression()?;
+                    let lhs_inner = descend(cursor, interner, |cursor, interner| {
+                        self.parse(cursor, interner)
+                    })?
+                    .try_into_expression()?;
                     let (args, args_span) = match cursor.peek(0, interner)? {
                         Some(next)
                             if next.kind() == &TokenKind::Punctuator(Punctuator::OpenParen) =>
@@ -247,7 +250,6 @@ where
 
                     let token = cursor.next(interner).or_abrupt()?;
 
-                    let lhs_span = lhs.span();
                     let access = match token.kind() {
                         TokenKind::IdentifierName((name, _)) => {
                             SimplePropertyAccess::new(lhs, Identifier::new(*name, token.span()))
@@ -271,12 +273,11 @@ where
                             SimplePropertyAccess::new(lhs, Identifier::new(Sym::NULL, token.span()))
                                 .into()
                         }
-                        TokenKind::PrivateIdentifier(name) => PrivatePropertyAccess::new(
-                            lhs,
-                            PrivateName::new(*name, token.span()),
-                            Span::new(lhs_span.start(), token.span().end()),
-                        )
-                        .into(),
+                        TokenKind::PrivateIdentifier(name) => {
+                            let span = Span::new(lhs.span().start(), token.span().end());
+                            let name = PrivateName::new(*name, token.span());
+                            PrivatePropertyAccess::new(lhs, name, span).into()
+                        }
                         _ => {
                             return Err(Error::expected(
                                 ["identifier".to_owned()],

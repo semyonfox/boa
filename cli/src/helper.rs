@@ -79,7 +79,7 @@ impl Validator for RLHelper {
             Err(boa_parser::Error::AbruptEnd) => Ok(ValidationResult::Incomplete),
             Err(err) => Ok(ValidationResult::Invalid(Some(format!(
                 "\n{} {}",
-                "Uncaught SyntaxError".red(),
+                format!("Uncaught {}", crate::parse_error_name(&err)).red(),
                 err.to_string().red()
             )))),
         }

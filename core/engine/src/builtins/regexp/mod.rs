@@ -24,7 +24,7 @@ use crate::{
 };
 use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
-use boa_parser::lexer::regex::RegExpFlags;
+use boa_parser::lexer::regex::{RegExpFlags, with_regex_stack};
 use regress::{Flags, Range, Regex};
 use std::str::FromStr;
 
@@ -355,15 +355,16 @@ impl RegExp {
         let full_unicode =
             flags.contains(RegExpFlags::UNICODE) || flags.contains(RegExpFlags::UNICODE_SETS);
 
-        let matcher = if full_unicode {
-            // Unicode mode (u/v flag) OR pattern has named groups:
-            // compile as full Unicode codepoints.
-            Regex::from_unicode(p.code_points().map(CodePoint::as_u32), Flags::from(flags))
-                .map_err(|error| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to create matcher: {}", error.text))
-                })?
-        } else {
+        let pattern = p.code_points().map(CodePoint::as_u32);
+        let matcher = with_regex_stack(pattern, flags, || {
+            if full_unicode {
+                // Unicode mode (u/v flag) OR pattern has named groups:
+                // compile as full Unicode codepoints.
+                return Regex::from_unicode(
+                    p.code_points().map(CodePoint::as_u32),
+                    Flags::from(flags),
+                );
+            }
             // Non-Unicode mode with no named groups:
             // compile as raw UTF-16 code units so that surrogate pairs
             // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
@@ -378,11 +379,15 @@ impl RegExp {
                     CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
                 }
             });
-            Regex::from_unicode(utf16_units, Flags::from(flags)).map_err(|error| {
-                JsNativeError::syntax()
-                    .with_message(format!("failed to create matcher: {}", error.text))
-            })?
-        };
+            Regex::from_unicode(utf16_units, Flags::from(flags))
+        })
+        .ok_or_else(|| {
+            JsNativeError::syntax().with_message("too many alternatives in the pattern")
+        })?
+        .map_err(|error| {
+            JsNativeError::syntax()
+                .with_message(format!("failed to create matcher: {}", error.text))
+        })?;
 
         // 15. Assert: parseResult is a Pattern Parse Node.
         // 16. Set obj.[[OriginalSource]] to P.

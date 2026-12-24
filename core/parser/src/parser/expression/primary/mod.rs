@@ -599,89 +599,98 @@ where
 }
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.
+#[inline(never)] // keeps the stack frame of the caller small, which is part of a recursion
 fn expression_to_formal_parameters(
-    node: ast::Expression,
+    mut node: ast::Expression,
     parameters: &mut Vec<FormalParameter>,
     strict: bool,
     span: Span,
 ) -> ParseResult<()> {
-    match node {
-        ast::Expression::Identifier(identifier) if strict && identifier == Sym::EVAL => {
-            return Err(Error::general(
-                "parameter name 'eval' not allowed in strict mode",
-                span.start(),
-            ));
-        }
-        ast::Expression::Identifier(identifier) if strict && identifier == Sym::ARGUMENTS => {
-            return Err(Error::general(
-                "parameter name 'arguments' not allowed in strict mode",
-                span.start(),
-            ));
-        }
-        ast::Expression::Identifier(identifier) => {
-            parameters.push(FormalParameter::new(
-                Variable::from_identifier(identifier, None),
-                false,
-            ));
-        }
-        ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
-            let (lhs, rhs) = bin_op.into_operands();
-            expression_to_formal_parameters(lhs, parameters, strict, span)?;
-            expression_to_formal_parameters(rhs, parameters, strict, span)?;
-        }
-        ast::Expression::Assign(assign) => match assign.into_parts() {
-            (AssignTarget::Identifier(ident), init) => {
-                parameters.push(FormalParameter::new(
-                    Variable::from_identifier(ident, Some(init)),
-                    false,
-                ));
-            }
-            (AssignTarget::Pattern(pattern), init) => {
-                parameters.push(FormalParameter::new(
-                    Variable::from_pattern(pattern, Some(init)),
-                    false,
-                ));
-            }
-            (AssignTarget::Access(_), _) => {
+    // the comma operators nest to the left
+    let mut rest = Vec::new();
+    loop {
+        match node {
+            ast::Expression::Identifier(identifier) if strict && identifier == Sym::EVAL => {
                 return Err(Error::general(
-                    "invalid initialization expression in formal parameter list",
+                    "parameter name 'eval' not allowed in strict mode",
                     span.start(),
                 ));
             }
-        },
-        ast::Expression::ObjectLiteral(object) => {
-            let pattern = object.into_pattern(strict).ok_or_else(|| {
-                Error::general(
-                    "invalid object binding pattern in formal parameter list",
+            ast::Expression::Identifier(identifier) if strict && identifier == Sym::ARGUMENTS => {
+                return Err(Error::general(
+                    "parameter name 'arguments' not allowed in strict mode",
                     span.start(),
-                )
-            })?;
+                ));
+            }
+            ast::Expression::Identifier(identifier) => {
+                parameters.push(FormalParameter::new(
+                    Variable::from_identifier(identifier, None),
+                    false,
+                ));
+            }
+            ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
+                let (lhs, rhs) = bin_op.into_operands();
+                rest.push(rhs);
+                node = lhs;
+                continue;
+            }
+            ast::Expression::Assign(assign) => match assign.into_parts() {
+                (AssignTarget::Identifier(ident), init) => {
+                    parameters.push(FormalParameter::new(
+                        Variable::from_identifier(ident, Some(init)),
+                        false,
+                    ));
+                }
+                (AssignTarget::Pattern(pattern), init) => {
+                    parameters.push(FormalParameter::new(
+                        Variable::from_pattern(pattern, Some(init)),
+                        false,
+                    ));
+                }
+                (AssignTarget::Access(_), _) => {
+                    return Err(Error::general(
+                        "invalid initialization expression in formal parameter list",
+                        span.start(),
+                    ));
+                }
+            },
+            ast::Expression::ObjectLiteral(object) => {
+                let pattern = object.into_pattern(strict).ok_or_else(|| {
+                    Error::general(
+                        "invalid object binding pattern in formal parameter list",
+                        span.start(),
+                    )
+                })?;
 
-            parameters.push(FormalParameter::new(
-                Variable::from_pattern(pattern.into(), None),
-                false,
-            ));
-        }
-        ast::Expression::ArrayLiteral(array) => {
-            let pattern = array.into_pattern(strict).ok_or_else(|| {
-                Error::general(
-                    "invalid array binding pattern in formal parameter list",
-                    span.start(),
-                )
-            })?;
+                parameters.push(FormalParameter::new(
+                    Variable::from_pattern(pattern.into(), None),
+                    false,
+                ));
+            }
+            ast::Expression::ArrayLiteral(array) => {
+                let pattern = array.into_pattern(strict).ok_or_else(|| {
+                    Error::general(
+                        "invalid array binding pattern in formal parameter list",
+                        span.start(),
+                    )
+                })?;
 
-            parameters.push(FormalParameter::new(
-                Variable::from_pattern(pattern.into(), None),
-                false,
-            ));
+                parameters.push(FormalParameter::new(
+                    Variable::from_pattern(pattern.into(), None),
+                    false,
+                ));
+            }
+            _ => {
+                return Err(Error::unexpected(
+                    ")".to_string(),
+                    span,
+                    "parenthesized expression with non-binding expression",
+                ));
+            }
         }
-        _ => {
-            return Err(Error::unexpected(
-                ")".to_string(),
-                span,
-                "parenthesized expression with non-binding expression",
-            ));
-        }
+        let Some(next) = rest.pop() else {
+            return Ok(());
+        };
+        node = next;
     }
-    Ok(())
 }

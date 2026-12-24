@@ -176,3 +176,25 @@ fn eval_error_has_backtrace() {
         }
     }
 }
+
+#[test]
+fn erase_cyclic_and_long_cause_chains() {
+    let context = &mut Context::default();
+    let mut erased = |code| {
+        let error = context.eval(Source::from_bytes(code)).unwrap_err();
+        let erased = error.into_erased(context);
+        let first: &dyn std::error::Error = &erased;
+        std::iter::successors(Some(first), |e| e.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        erased("var e = new Error('x'); e.cause = new Error('y', { cause: e }); throw e"),
+        ["Error: x", "Error: y", "[Cycle]"]
+    );
+    let long = erased(
+        "var e = 1; for (var i = 0; i < 30000; i++) e = new Error('x', { cause: e }); throw e",
+    );
+    // cut short if the stack is too small for all of it
+    assert!(long.len() > 1000);
+}

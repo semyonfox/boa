@@ -3,13 +3,46 @@
 use crate::lexer::{Cursor, Error, Token, TokenKind, Tokenizer};
 use crate::source::ReadChar;
 use bitflags::bitflags;
-use boa_ast::PositionGroup;
+use boa_ast::{PositionGroup, stack::with_room};
 use boa_interner::Interner;
 use regress::Flags;
 use std::fmt::{Display, Write};
 use std::str::{self, FromStr};
 
 const MAXIMUM_REGEX_FLAGS: usize = 8;
+
+/// Calls `f`, which compiles a pattern with [`regress`], with enough stack for it.
+///
+/// `regress` limits how deep groups can nest, but it recurses once for every alternative. Returns
+/// `None` if there are too many of them.
+pub fn with_regex_stack<R>(
+    pattern: impl IntoIterator<Item = u32>,
+    flags: RegExpFlags,
+    f: impl FnOnce() -> R,
+) -> Option<R> {
+    const MAXIMUM: usize = 1 << 18;
+    // frames are much bigger without optimizations
+    const ALTERNATIVE: usize = if cfg!(debug_assertions) { 4096 } else { 1024 };
+    const GROUPS: usize = 512 * ALTERNATIVE;
+
+    let mut alternatives = 0;
+    let mut in_class = false;
+    let mut pattern = pattern.into_iter();
+    while let Some(c) = pattern.next() {
+        match char::from_u32(c) {
+            Some('\\') => {
+                pattern.next();
+            }
+            // classes with the `v` flag can nest and have alternatives too
+            Some('[') => in_class = !flags.contains(RegExpFlags::UNICODE_SETS),
+            Some(']') => in_class = false,
+            Some('|') if !in_class => alternatives += 1,
+            _ => {}
+        }
+    }
+
+    (alternatives <= MAXIMUM).then(|| with_room(GROUPS + alternatives * ALTERNATIVE, f))
+}
 
 /// Regex literal lexing.
 ///
@@ -148,14 +181,18 @@ impl<R> Tokenizer<R> for RegexLiteral {
         }
 
         // Only try to parse and validate, do not optimize/compile.
-        drop(
-            regress::backends::try_parse(body.into_iter(), flags.into()).map_err(|error| {
-                Error::syntax(
-                    format!("Invalid regular expression literal: {error}"),
-                    start_pos,
-                )
-            })?,
-        );
+        with_regex_stack(body.iter().copied(), flags, || {
+            regress::backends::try_parse(body.iter().copied(), flags.into())
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+        .unwrap_or_else(|| Err("too many alternatives".into()))
+        .map_err(|error| {
+            Error::syntax(
+                format!("Invalid regular expression literal: {error}"),
+                start_pos,
+            )
+        })?;
 
         let mut flags_buf = [0u8; MAXIMUM_REGEX_FLAGS];
         let flags_str = flags.write_to_buf(&mut flags_buf);
