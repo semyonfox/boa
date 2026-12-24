@@ -2,7 +2,7 @@
 
 use crate::expression::Expression;
 use crate::expression::operator::assign::{AssignOp, AssignTarget};
-use crate::pattern::{ArrayPattern, ArrayPatternElement, Pattern};
+use crate::pattern::{ArrayPattern, ArrayPatternElement};
 use crate::visitor::{VisitWith, Visitor, VisitorMut};
 use crate::{Span, Spanned};
 use boa_interner::{Interner, Sym, ToInternedString};
@@ -55,49 +55,48 @@ impl ArrayLiteral {
 
     /// Converts this `ArrayLiteral` into an [`ArrayPattern`].
     #[must_use]
-    pub fn to_pattern(&self, strict: bool) -> Option<ArrayPattern> {
+    pub fn into_pattern(self, strict: bool) -> Option<ArrayPattern> {
         if self.has_trailing_comma_spread() {
             return None;
         }
 
-        let mut bindings = Vec::new();
-        for (i, expr) in self.arr.iter().enumerate() {
+        let mut bindings = Vec::with_capacity(self.arr.len());
+        let mut elements = self.arr.into_iter();
+        while let Some(expr) = elements.next() {
             let Some(expr) = expr else {
                 bindings.push(ArrayPatternElement::Elision);
                 continue;
             };
             match expr {
                 Expression::Identifier(ident) => {
-                    if strict && *ident == Sym::ARGUMENTS {
+                    if strict && ident == Sym::ARGUMENTS {
                         return None;
                     }
 
                     bindings.push(ArrayPatternElement::SingleName {
-                        ident: *ident,
+                        ident,
                         default_init: None,
                     });
                 }
                 Expression::Spread(spread) => {
-                    match spread.target() {
+                    match spread.into_target() {
                         Expression::Identifier(ident) => {
-                            bindings.push(ArrayPatternElement::SingleNameRest { ident: *ident });
+                            bindings.push(ArrayPatternElement::SingleNameRest { ident });
                         }
                         Expression::PropertyAccess(access) => {
-                            bindings.push(ArrayPatternElement::PropertyAccessRest {
-                                access: access.clone(),
-                            });
+                            bindings.push(ArrayPatternElement::PropertyAccessRest { access });
                         }
                         Expression::ArrayLiteral(array) => {
-                            let pattern = array.to_pattern(strict)?.into();
+                            let pattern = array.into_pattern(strict)?.into();
                             bindings.push(ArrayPatternElement::PatternRest { pattern });
                         }
                         Expression::ObjectLiteral(object) => {
-                            let pattern = object.to_pattern(strict)?.into();
+                            let pattern = object.into_pattern(strict)?.into();
                             bindings.push(ArrayPatternElement::PatternRest { pattern });
                         }
                         _ => return None,
                     }
-                    if i + 1 != self.arr.len() {
+                    if elements.len() != 0 {
                         return None;
                     }
                 }
@@ -105,46 +104,34 @@ impl ArrayLiteral {
                     if assign.op() != AssignOp::Assign {
                         return None;
                     }
-                    match assign.lhs() {
+                    let (target, mut init) = assign.into_parts();
+                    bindings.push(match target {
                         AssignTarget::Identifier(ident) => {
-                            let mut init = assign.rhs().clone();
-                            init.set_anonymous_function_definition_name(ident);
-                            bindings.push(ArrayPatternElement::SingleName {
-                                ident: *ident,
+                            init.set_anonymous_function_definition_name(&ident);
+                            ArrayPatternElement::SingleName {
+                                ident,
                                 default_init: Some(init),
-                            });
-                        }
-                        AssignTarget::Access(access) => {
-                            bindings.push(ArrayPatternElement::PropertyAccess {
-                                access: access.clone(),
-                                default_init: Some(assign.rhs().clone()),
-                            });
-                        }
-                        AssignTarget::Pattern(pattern) => match pattern {
-                            Pattern::Object(pattern) => {
-                                bindings.push(ArrayPatternElement::Pattern {
-                                    pattern: Pattern::Object(pattern.clone()),
-                                    default_init: Some(assign.rhs().clone()),
-                                });
                             }
-                            Pattern::Array(pattern) => {
-                                bindings.push(ArrayPatternElement::Pattern {
-                                    pattern: Pattern::Array(pattern.clone()),
-                                    default_init: Some(assign.rhs().clone()),
-                                });
-                            }
+                        }
+                        AssignTarget::Access(access) => ArrayPatternElement::PropertyAccess {
+                            access,
+                            default_init: Some(init),
                         },
-                    }
+                        AssignTarget::Pattern(pattern) => ArrayPatternElement::Pattern {
+                            pattern,
+                            default_init: Some(init),
+                        },
+                    });
                 }
                 Expression::ArrayLiteral(array) => {
-                    let pattern = array.to_pattern(strict)?.into();
+                    let pattern = array.into_pattern(strict)?.into();
                     bindings.push(ArrayPatternElement::Pattern {
                         pattern,
                         default_init: None,
                     });
                 }
                 Expression::ObjectLiteral(object) => {
-                    let pattern = object.to_pattern(strict)?.into();
+                    let pattern = object.into_pattern(strict)?.into();
                     bindings.push(ArrayPatternElement::Pattern {
                         pattern,
                         default_init: None,
@@ -152,7 +139,7 @@ impl ArrayLiteral {
                 }
                 Expression::PropertyAccess(access) => {
                     bindings.push(ArrayPatternElement::PropertyAccess {
-                        access: access.clone(),
+                        access,
                         default_init: None,
                     });
                 }

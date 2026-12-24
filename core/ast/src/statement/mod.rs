@@ -77,10 +77,10 @@ pub enum Statement {
     ForLoop(ForLoop),
 
     /// See [`ForInLoop`].
-    ForInLoop(ForInLoop),
+    ForInLoop(Box<ForInLoop>),
 
     /// See [`ForOfLoop`].
-    ForOfLoop(ForOfLoop),
+    ForOfLoop(Box<ForOfLoop>),
 
     /// See[`Switch`].
     Switch(Switch),

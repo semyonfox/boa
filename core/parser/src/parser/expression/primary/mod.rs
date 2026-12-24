@@ -53,7 +53,7 @@ use boa_ast::{
     },
     function::{FormalParameter, FormalParameterList},
     operations::{ContainsSymbol, contains},
-    pattern::{ArrayPattern, ObjectPattern, Pattern},
+    pattern::{ArrayPattern, ObjectPattern},
 };
 use boa_interner::{Interner, Sym};
 
@@ -84,6 +84,52 @@ impl PrimaryExpression {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
         }
+    }
+}
+
+/// Parses the next token as an operand on its own, if it is followed by a punctuator that can't
+/// continue the operand.
+///
+/// `a`, `1` or `"b"` are by far the most common operands, and this saves them from going through all
+/// the productions between an assignment and a primary expression. Returns `None` without advancing
+/// if the operand has to be parsed the long way. `ends_operand` must be `false` at least for the
+/// punctuators that can continue a unary expression.
+pub(in crate::parser::expression) fn parse_lone_operand<R: ReadChar>(
+    allow_yield: AllowYield,
+    allow_await: AllowAwait,
+    ends_operand: impl FnOnce(Punctuator) -> bool,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<Option<FormalParameterListOrExpression>> {
+    let is_operand = match cursor.peek(0, interner)?.map(Token::kind) {
+        Some(TokenKind::IdentifierName((name, _))) => {
+            // leave the errors to the long way, they have to be thrown before reading another token
+            !name.is_reserved_identifier()
+                && !name.is_strict_reserved_identifier()
+                && *name != Sym::AWAIT
+        }
+        Some(
+            TokenKind::StringLiteral(_)
+            | TokenKind::NumericLiteral(_)
+            | TokenKind::BooleanLiteral((_, ContainsEscapeSequence(false)))
+            | TokenKind::NullLiteral(ContainsEscapeSequence(false))
+            | TokenKind::Keyword((Keyword::This, false)),
+        ) => true,
+        _ => false,
+    };
+    if !is_operand {
+        return Ok(None);
+    }
+
+    // the same goal that `MemberExpression` uses to look for more after a primary expression
+    cursor.set_goal(InputElement::TemplateTail);
+    match cursor.peek(1, interner)?.map(Token::kind) {
+        Some(TokenKind::Punctuator(punctuator)) if ends_operand(*punctuator) => {
+            PrimaryExpression::new(allow_yield, allow_await)
+                .parse(cursor, interner)
+                .map(Some)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -503,7 +549,7 @@ where
             match expression {
                 InnerExpression::Expression(node) => {
                     expression_to_formal_parameters(
-                        &node,
+                        node,
                         &mut parameters,
                         cursor.strict(),
                         span_start,
@@ -554,19 +600,19 @@ where
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.
 fn expression_to_formal_parameters(
-    node: &ast::Expression,
+    node: ast::Expression,
     parameters: &mut Vec<FormalParameter>,
     strict: bool,
     span: Span,
 ) -> ParseResult<()> {
     match node {
-        ast::Expression::Identifier(identifier) if strict && *identifier == Sym::EVAL => {
+        ast::Expression::Identifier(identifier) if strict && identifier == Sym::EVAL => {
             return Err(Error::general(
                 "parameter name 'eval' not allowed in strict mode",
                 span.start(),
             ));
         }
-        ast::Expression::Identifier(identifier) if strict && *identifier == Sym::ARGUMENTS => {
+        ast::Expression::Identifier(identifier) if strict && identifier == Sym::ARGUMENTS => {
             return Err(Error::general(
                 "parameter name 'arguments' not allowed in strict mode",
                 span.start(),
@@ -574,36 +620,29 @@ fn expression_to_formal_parameters(
         }
         ast::Expression::Identifier(identifier) => {
             parameters.push(FormalParameter::new(
-                Variable::from_identifier(*identifier, None),
+                Variable::from_identifier(identifier, None),
                 false,
             ));
         }
         ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
-            expression_to_formal_parameters(bin_op.lhs(), parameters, strict, span)?;
-            expression_to_formal_parameters(bin_op.rhs(), parameters, strict, span)?;
+            let (lhs, rhs) = bin_op.into_operands();
+            expression_to_formal_parameters(lhs, parameters, strict, span)?;
+            expression_to_formal_parameters(rhs, parameters, strict, span)?;
         }
-        ast::Expression::Assign(assign) => match assign.lhs() {
-            AssignTarget::Identifier(ident) => {
+        ast::Expression::Assign(assign) => match assign.into_parts() {
+            (AssignTarget::Identifier(ident), init) => {
                 parameters.push(FormalParameter::new(
-                    Variable::from_identifier(*ident, Some(assign.rhs().clone())),
+                    Variable::from_identifier(ident, Some(init)),
                     false,
                 ));
             }
-            AssignTarget::Pattern(pattern) => match pattern {
-                Pattern::Object(pattern) => {
-                    parameters.push(FormalParameter::new(
-                        Variable::from_pattern(pattern.clone().into(), Some(assign.rhs().clone())),
-                        false,
-                    ));
-                }
-                Pattern::Array(pattern) => {
-                    parameters.push(FormalParameter::new(
-                        Variable::from_pattern(pattern.clone().into(), Some(assign.rhs().clone())),
-                        false,
-                    ));
-                }
-            },
-            AssignTarget::Access(_) => {
+            (AssignTarget::Pattern(pattern), init) => {
+                parameters.push(FormalParameter::new(
+                    Variable::from_pattern(pattern, Some(init)),
+                    false,
+                ));
+            }
+            (AssignTarget::Access(_), _) => {
                 return Err(Error::general(
                     "invalid initialization expression in formal parameter list",
                     span.start(),
@@ -611,7 +650,7 @@ fn expression_to_formal_parameters(
             }
         },
         ast::Expression::ObjectLiteral(object) => {
-            let pattern = object.to_pattern(strict).ok_or_else(|| {
+            let pattern = object.into_pattern(strict).ok_or_else(|| {
                 Error::general(
                     "invalid object binding pattern in formal parameter list",
                     span.start(),
@@ -624,7 +663,7 @@ fn expression_to_formal_parameters(
             ));
         }
         ast::Expression::ArrayLiteral(array) => {
-            let pattern = array.to_pattern(strict).ok_or_else(|| {
+            let pattern = array.into_pattern(strict).ok_or_else(|| {
                 Error::general(
                     "invalid array binding pattern in formal parameter list",
                     span.start(),

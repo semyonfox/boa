@@ -70,6 +70,12 @@ impl Assign {
     pub const fn rhs(&self) -> &Expression {
         &self.rhs
     }
+
+    /// Consumes the assignment, returning its left and right hand sides.
+    #[must_use]
+    pub fn into_parts(self) -> (AssignTarget, Expression) {
+        (*self.lhs, *self.rhs)
+    }
 }
 
 impl Spanned for Assign {
@@ -136,14 +142,14 @@ impl AssignTarget {
     /// Converts the left-hand-side Expression of an assignment expression into an [`AssignTarget`].
     /// Returns `None` if the given Expression is an invalid left-hand-side for a assignment expression.
     #[must_use]
-    pub fn from_expression(expression: &Expression, strict: bool) -> Option<Self> {
+    pub fn from_expression(expression: Expression, strict: bool) -> Option<Self> {
         match expression {
             Expression::ObjectLiteral(object) => {
-                let pattern = object.to_pattern(strict)?;
+                let pattern = object.into_pattern(strict)?;
                 Some(Self::Pattern(pattern.into()))
             }
             Expression::ArrayLiteral(array) => {
-                let pattern = array.to_pattern(strict)?;
+                let pattern = array.into_pattern(strict)?;
                 Some(Self::Pattern(pattern.into()))
             }
             e => Self::from_expression_simple(e, strict),
@@ -155,16 +161,18 @@ impl AssignTarget {
     ///
     /// The `AssignmentTargetType` of the expression must be `simple`.
     #[must_use]
-    pub fn from_expression_simple(expression: &Expression, strict: bool) -> Option<Self> {
+    pub fn from_expression_simple(expression: Expression, strict: bool) -> Option<Self> {
         match expression {
             Expression::Identifier(id)
                 if strict && (id.sym() == Sym::EVAL || id.sym() == Sym::ARGUMENTS) =>
             {
                 None
             }
-            Expression::Identifier(id) => Some(Self::Identifier(*id)),
-            Expression::PropertyAccess(access) => Some(Self::Access(access.clone())),
-            Expression::Parenthesized(p) => Self::from_expression_simple(p.expression(), strict),
+            Expression::Identifier(id) => Some(Self::Identifier(id)),
+            Expression::PropertyAccess(access) => Some(Self::Access(access)),
+            Expression::Parenthesized(p) => {
+                Self::from_expression_simple(p.into_expression(), strict)
+            }
             _ => None,
         }
     }

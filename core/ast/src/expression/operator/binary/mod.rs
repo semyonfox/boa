@@ -72,6 +72,12 @@ impl Binary {
         &self.rhs
     }
 
+    /// Consumes the operation, returning its left and right hand sides.
+    #[must_use]
+    pub fn into_operands(self) -> (Expression, Expression) {
+        (*self.lhs, *self.rhs)
+    }
+
     /// Gets the left hand side of the binary operation.
     #[inline]
     #[must_use]

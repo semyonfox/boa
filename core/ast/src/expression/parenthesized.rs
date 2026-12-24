@@ -39,6 +39,12 @@ impl Parenthesized {
     pub const fn expression(&self) -> &Expression {
         &self.expression
     }
+
+    /// Consumes the node, returning the expression inside of the parentheses.
+    #[must_use]
+    pub fn into_expression(self) -> Expression {
+        *self.expression
+    }
 }
 
 impl Spanned for Parenthesized {

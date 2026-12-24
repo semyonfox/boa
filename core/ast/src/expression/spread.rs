@@ -49,6 +49,12 @@ impl Spread {
     pub const fn target(&self) -> &Expression {
         &self.target
     }
+
+    /// Consumes the spread, returning its target.
+    #[must_use]
+    pub fn into_target(self) -> Expression {
+        *self.target
+    }
 }
 
 impl Spanned for Spread {

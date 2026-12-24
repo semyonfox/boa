@@ -26,6 +26,7 @@ use crate::{
                 conditional::ConditionalExpression,
                 r#yield::YieldExpression,
             },
+            primary::parse_lone_operand,
         },
         name_in_lexically_declared_names,
     },
@@ -113,7 +114,7 @@ where
                 {
                     return ArrowFunction::new(self.allow_in, self.allow_yield, self.allow_await)
                         .parse(cursor, interner)
-                        .map(Expression::ArrowFunction);
+                        .map(Expression::from);
                 }
             }
             //  AsyncArrowFunction[?In, ?Yield, ?Await]
@@ -147,6 +148,27 @@ where
                 }
             }
             _ => {}
+        }
+
+        let ends_expression = |punctuator| {
+            matches!(
+                punctuator,
+                Punctuator::CloseParen
+                    | Punctuator::Comma
+                    | Punctuator::Semicolon
+                    | Punctuator::CloseBracket
+                    | Punctuator::CloseBlock
+                    | Punctuator::Colon
+            )
+        };
+        if let Some(operand) = parse_lone_operand(
+            self.allow_yield,
+            self.allow_await,
+            ends_expression,
+            cursor,
+            interner,
+        )? {
+            return operand.try_into_expression();
         }
 
         cursor.set_goal(InputElement::Div);
@@ -248,7 +270,7 @@ where
                         None
                     };
 
-                    if let Some(target) = AssignTarget::from_expression(&lhs, cursor.strict()) {
+                    if let Some(target) = AssignTarget::from_expression(lhs, cursor.strict()) {
                         let mut expr = self.parse(cursor, interner)?;
                         if let Some(ident) = lhs_name {
                             expr.set_anonymous_function_definition_name(&ident);
@@ -263,8 +285,7 @@ where
                 }
                 TokenKind::Punctuator(p) if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
-                    if let Some(target) =
-                        AssignTarget::from_expression_simple(&lhs, cursor.strict())
+                    if let Some(target) = AssignTarget::from_expression_simple(lhs, cursor.strict())
                     {
                         let assignop = p.as_assign_op().expect("assignop disappeared");
 

@@ -118,8 +118,10 @@ where
     /// This function will panic if there is no further token in the cursor.
     #[track_caller]
     pub(super) fn advance(&mut self, interner: &mut Interner) {
-        self.next(interner)
-            .expect("tried to advance cursor, but the buffer was empty");
+        if !self.buffered_lexer.skip_peeked() {
+            self.next(interner)
+                .expect("tried to advance cursor, but the buffer was empty");
+        }
     }
 
     /// Peeks a future token, without consuming it or advancing the cursor.

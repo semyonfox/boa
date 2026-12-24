@@ -12,7 +12,8 @@ use crate::{
     parser::{
         AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::{
-            FormalParameterListOrExpression, unary::UnaryExpression, update::UpdateExpression,
+            FormalParameterListOrExpression, primary::parse_lone_operand, unary::UnaryExpression,
+            update::UpdateExpression,
         },
     },
     source::ReadChar,
@@ -72,6 +73,28 @@ where
                     .parse(cursor, interner);
             }
             _ => {}
+        }
+
+        let ends_operand = |punctuator| {
+            !matches!(
+                punctuator,
+                Punctuator::OpenParen
+                    | Punctuator::Dot
+                    | Punctuator::OpenBracket
+                    | Punctuator::Optional
+                    | Punctuator::Inc
+                    | Punctuator::Dec
+                    | Punctuator::Exp
+            )
+        };
+        if let Some(operand) = parse_lone_operand(
+            self.allow_yield,
+            self.allow_await,
+            ends_operand,
+            cursor,
+            interner,
+        )? {
+            return Ok(operand);
         }
 
         let lhs =

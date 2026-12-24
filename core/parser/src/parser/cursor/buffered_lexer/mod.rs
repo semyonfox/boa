@@ -214,6 +214,24 @@ where
         }
     }
 
+    /// Drops the next token if it was already peeked and isn't a line terminator.
+    ///
+    /// Returns `false` if it did nothing.
+    pub(super) fn skip_peeked(&mut self) -> bool {
+        if self.read_index == self.write_index {
+            return false;
+        }
+        let slot = &mut self.peeked[self.read_index];
+        let Some(token) = slot else { return false };
+        if matches!(token.kind(), TokenKind::LineTerminator) {
+            return false;
+        }
+        self.last_linear_pos = token.linear_span().end();
+        *slot = None;
+        self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
+        true
+    }
+
     /// Peeks the `n`th token after the next token.
     ///
     /// **Note:** `n` must be in the range `[0, 3]`.
@@ -231,6 +249,7 @@ where
     ///  - `peek(1, false) == \n`
     ///  - `peek(2, true) == None` (End of stream)
     ///  - `peek(2, false) == B`
+    #[inline]
     pub(super) fn peek(
         &mut self,
         skip_n: usize,
@@ -251,6 +270,15 @@ where
             return Ok(self.peeked[self.read_index].as_ref());
         }
 
+        self.peek_far(skip_n, skip_line_terminators, interner)
+    }
+
+    fn peek_far(
+        &mut self,
+        skip_n: usize,
+        skip_line_terminators: bool,
+        interner: &mut Interner,
+    ) -> ParseResult<Option<&Token>> {
         let mut read_index = self.read_index;
         let mut count = 0;
         let res_token = loop {
